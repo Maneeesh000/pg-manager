@@ -10,21 +10,24 @@ and vacate-date tracking.
   first, so the app opens and works instantly with zero internet. The app
   also asks the browser for persistent storage so the phone doesn't clear it
   when space runs low.
-- **Optional cloud sync**: via Firebase Firestore. Configure it once in
-  Settings → Cloud sync (paste your Firebase web config + a shared access
-  code) and every device using the same config + code sees the same live
-  data. Without it, the app still works, just local to that device.
+- **Optional sharing between phones**: built in, using one Supabase
+  database (project `pg-manager`, Mumbai). The first phone taps Settings →
+  "Share with other phones" → **Start sharing & get a code**; every other
+  phone types that code under **I have a code**. Nothing else to set up.
+  Without it, the app still works, just local to that phone.
 - **Offline edits merge safely**: every room and tenant has its own
   `updatedAt` time, and deletions are remembered for 180 days. When a phone
   comes back online, its copy and the cloud copy are merged record by record
   inside a Firestore transaction, so two phones that both made changes while
   offline keep both sets of changes. If the *same* tenant was edited on two
-  phones, the most recent edit to that tenant wins.
+  phones, the most recent edit to that tenant wins. Saves only go through if
+  no other phone saved in between; otherwise the app merges again and
+  retries. Open phones check for changes every 15 seconds and whenever the
+  app is brought back to the front.
 - **Installable**: `manifest.json` + `service-worker.js` make it installable
   to a phone's home screen as a standalone app. The service worker serves the
   app from its cache (so it opens with no internet) and refreshes the cache in
-  the background when online. It also caches the Firebase SDK so sync can
-  start even if the app was opened offline.
+  the background when online.
 - No build step. `index.html` is the entire app (inline CSS + JS). Static
   files only, so deploy anywhere that serves static files over HTTPS.
 
@@ -48,12 +51,12 @@ pick it up the next time the app is opened online and show a "Reload" bar.
 
 - `index.html`: the app
 - `manifest.json`: PWA manifest (name, icons, standalone display)
-- `service-worker.js`: caches the app shell and Firebase SDK for offline use
+- `service-worker.js`: caches the app for offline use
 - `icon-192.png` / `icon-512.png`: app icons
 - `icon-maskable-192.png` / `icon-maskable-512.png`: full-bleed Android icons
 - `apple-touch-icon.png`: iPhone home-screen icon
-- `firestore.rules`: paste into your Firebase project's Firestore Rules tab
-  if you use cloud sync
+- `supabase/schema.sql`: the sync database (already applied to the
+  `pg-manager` Supabase project)
 
 ## Deploying
 
@@ -67,19 +70,15 @@ For a **permanent** link (anonymous Netlify Drop deploys can expire),
 either sign in when deploying on Netlify, or connect this repo to Netlify/
 Vercel via their GitHub integration so it redeploys automatically on push.
 
-## Cloud sync setup (optional, for multiple devices sharing one data set)
+## How sharing is protected
 
-1. Create a free project at console.firebase.google.com.
-2. Firestore Database → Create database → production mode.
-3. Firestore → Rules tab → paste the contents of `firestore.rules` → Publish.
-4. Project settings → Your apps → add a Web app → copy the `firebaseConfig`
-   object (convert to strict JSON — quote the keys — before pasting into the
-   app's Settings → Cloud sync box).
-5. On the first device: paste the config, tap Generate for an access code,
-   tap Connect.
-6. On every other device: paste the *same* config and the *same* access
-   code, tap Connect. All devices now sync through that one Firestore
-   document (`pgmanager/{accessCode}`).
+The app only holds Supabase's public *publishable* key, which is meant to be
+shipped in apps. That key can't touch the `pg_docs` table directly; it can
+only call `pg_get(code)` and `pg_put(code, data, version)`, which need the
+exact 20-character access code. There's no way to list codes or read data
+without one. Treat the access code like a password: anyone who has it can see
+and change that data. To cut someone off, tap "Stop sharing" on every phone
+and start sharing again to get a new code.
 
-Treat the access code like a shared password — anyone with it (and the
-config) can read and write the data.
+Supabase's security check flags these two functions as "callable without
+signing in". That is intentional here: the access code is the sign-in.
