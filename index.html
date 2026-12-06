@@ -153,7 +153,7 @@ function telLink(phone){
 function sortedRooms(){ return state.rooms.slice().sort((a,b)=>Number(a.id)-Number(b.id)); }
 
 const LOCAL_KEY='pgManagerState_v1';
-const FB_CONFIG_KEY='pgFirebaseConfig', FB_CODE_KEY='pgAccessCode', FB_UNSYNCED_KEY='pgUnsynced';
+const CODE_KEY='pgAccessCode', UNSYNCED_KEY='pgUnsynced';
 const TOMBSTONE_TTL=180*24*60*60*1000; // forget deletions after 180 days
 
 // ---- Local storage (the source of truth on this device) ----
@@ -196,7 +196,7 @@ function save(){
   state.updatedAt=now;
   saveLocal();
   resetBaseline();
-  if(cloudConfigured){ localStorage.setItem(FB_UNSYNCED_KEY,'1'); if(!navigator.onLine) setSyncBadge('offline'); scheduleSync(); }
+  if(cloudConfigured){ localStorage.setItem(UNSYNCED_KEY,'1'); if(!navigator.onLine) setSyncBadge('offline'); scheduleSync(); }
 }
 
 // Merge two copies of the data: for each room/tenant keep the newer version,
@@ -211,15 +211,17 @@ function mergeStates(a, b){
   function pick(kind, listA, listB, docA, docB){
     const map=new Map();
     const consider=(r,docTs)=>{
+      // Untimestamped (older) records: use their copy's save time to pick
+      // between two versions, but treat them as very old against a deletion.
       const ts=r.updatedAt||docTs||0; const key=String(r.id);
       const cur=map.get(key);
-      if(!cur || ts>cur.ts) map.set(key,{r,ts});
+      if(!cur || ts>cur.ts) map.set(key,{r,ts,own:r.updatedAt||0});
     };
     listA.forEach(r=>consider(r,docA)); listB.forEach(r=>consider(r,docB));
     const out=[];
-    map.forEach(({r,ts},id)=>{
+    map.forEach(({r,own},id)=>{
       const del=deleted[recKey(kind,id)];
-      if(del && del>=ts) return;
+      if(del && del>=own) return;
       if(del) delete deleted[recKey(kind,id)];
       out.push(r);
     });
@@ -249,14 +251,23 @@ function applyMerged(merged){
   state=merged; saveLocal(); resetBaseline(); render(); if(modalRoomId) renderModal();
 }
 
-// ---- Cloud sync (optional, via your own free Firebase project) ----
-let fsDb=null, fsDoc=null, fsRunTransaction=null, fsOnSnapshot=null, fsUnsub=null, cloudConfigured=false, connecting=null, syncing=false, syncAgain=false, syncTimer=null;
-function isCloudConfigured(){ return !!(localStorage.getItem(FB_CONFIG_KEY) && localStorage.getItem(FB_CODE_KEY)); }
+// ---- Cloud sync between phones (built-in shared database) ----
+// The app talks to one Supabase database that is built in here, so phones
+// only need to share an access code. The database exposes nothing but two
+// functions: read the data for a code, and save it if nobody else saved in
+// between. Without the code there is no way to read or list anyone's data.
+// The key below is a public "publishable" key, meant to be shipped in apps.
+const CLOUD={ url:'https://ytbnirrgicgxwgndtifd.supabase.co', key:'sb_publishable_IXIasqNB9OpfI31X4YcejQ_w4n8rMHW' };
+const POLL_MS=15000;
+let cloudConfigured=false, remoteVersion=null, syncing=false, syncAgain=false, syncTimer=null, pollTimer=null;
+function cloudAvailable(){ return /^https:\/\//.test(CLOUD.url) && CLOUD.key && !CLOUD.key.startsWith('__'); }
+function accessCode(){ return localStorage.getItem(CODE_KEY)||''; }
+function isCloudConfigured(){ return cloudAvailable() && !!accessCode(); }
 function setSyncBadge(mode){
   const b=document.getElementById('syncBadge'); if(!b) return;
   b.classList.remove('online','syncing','offline');
   if(!cloudConfigured){ b.textContent='On this device'; return; }
-  const pending=!!localStorage.getItem(FB_UNSYNCED_KEY);
+  const pending=!!localStorage.getItem(UNSYNCED_KEY);
   if(mode==='online'){ b.classList.add('online'); b.textContent='Synced'; }
   else if(mode==='syncing'){ b.classList.add('syncing'); b.textContent='Syncing…'; }
   else { b.classList.add('offline'); b.textContent=pending?'Offline · changes saved, will sync':'Offline'; }
@@ -265,60 +276,43 @@ function genAccessCode(){
   const bytes=new Uint8Array(15); crypto.getRandomValues(bytes);
   return Array.from(bytes,b=>b.toString(36).padStart(2,'0')).join('').slice(0,20);
 }
-function connectFirebase(){
-  cloudConfigured = isCloudConfigured();
-  if(!cloudConfigured){ setSyncBadge(null); return Promise.resolve(); }
-  if(fsDoc) return syncNow();
-  if(connecting) return connecting;
-  setSyncBadge(navigator.onLine?'syncing':'offline');
-  connecting=(async()=>{
-    try{
-      const cfg = JSON.parse(localStorage.getItem(FB_CONFIG_KEY));
-      const code = localStorage.getItem(FB_CODE_KEY);
-      const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js');
-      const { getFirestore, doc, runTransaction, onSnapshot } = await import('https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js');
-      const app = getApps().length ? getApps()[0] : initializeApp(cfg);
-      fsDb = getFirestore(app);
-      fsDoc = doc(fsDb, 'pgmanager', code);
-      fsRunTransaction = runTransaction; fsOnSnapshot = onSnapshot;
-      await syncNow();
-      if(fsUnsub) fsUnsub();
-      fsUnsub = fsOnSnapshot(fsDoc, snap=>{
-        if(!snap.exists() || snap.metadata.hasPendingWrites) return;
-        const remote = snap.data();
-        const merged = mergeStates(state, remote);
-        applyMerged(merged);
-        // This device has changes the cloud doesn't: push them.
-        if(!sameData(merged, normalizeState(remote))) scheduleSync();
-      }, ()=>setSyncBadge('offline'));
-    }catch(e){
-      fsDoc=null;
-      setSyncBadge('offline');
-    }finally{ connecting=null; }
-  })();
-  return connecting;
+function normalizeCode(c){ return String(c||'').trim().toLowerCase().replace(/\s+/g,''); }
+async function rpc(fn, args){
+  const res=await fetch(CLOUD.url+'/rest/v1/rpc/'+fn,{
+    method:'POST', cache:'no-store',
+    headers:{'apikey':CLOUD.key,'Content-Type':'application/json'},
+    body:JSON.stringify(args)
+  });
+  if(!res.ok) throw new Error('sync '+res.status);
+  return res.json();
 }
-// Read the cloud copy, merge it with this device's copy, and write the result
-// back in one transaction, so two phones saving at once can't clobber each other.
+// Read the cloud copy, merge it with this phone's copy, and save the result.
+// The save only goes through if nobody else saved since we read; if someone
+// did, we merge again with their copy and retry, so no phone's edits are lost.
 async function syncNow(){
   if(!cloudConfigured) return;
-  if(!fsDoc){ return connectFirebase(); }
   if(!navigator.onLine){ setSyncBadge('offline'); return; }
   if(syncing){ syncAgain=true; return; }
   syncing=true; setSyncBadge('syncing');
   try{
-    const local = JSON.parse(JSON.stringify(state));
-    const merged = await fsRunTransaction(fsDb, async tx=>{
-      const snap = await tx.get(fsDoc);
-      const remote = snap.exists() ? snap.data() : null;
-      const m = mergeStates(local, remote);
-      if(!remote || !sameData(m, normalizeState(remote))) tx.set(fsDoc, m);
-      return m;
-    });
-    // Keep anything edited on this device while the sync was in flight.
+    const code=accessCode();
+    const local=JSON.parse(JSON.stringify(state));
+    let doc=await rpc('pg_get',{p_code:code});
+    let merged=null;
+    for(let attempt=0; attempt<5; attempt++){
+      const remote=doc && doc.data ? normalizeState(doc.data) : null;
+      const version=doc ? Number(doc.version)||0 : 0;
+      merged=mergeStates(local, remote);
+      if(remote && sameData(merged, remote)){ remoteVersion=version; break; }
+      const r=await rpc('pg_put',{p_code:code, p_data:merged, p_version:version});
+      if(r && r.ok){ remoteVersion=Number(r.version); break; }
+      doc=r; merged=null; // someone else saved first: merge with theirs and try again
+    }
+    if(!merged) throw new Error('could not save');
+    // Keep anything edited on this phone while the sync was in flight.
     const editedMeanwhile = state.updatedAt !== local.updatedAt;
     applyMerged(editedMeanwhile ? mergeStates(state, merged) : merged);
-    if(editedMeanwhile) syncAgain=true; else localStorage.removeItem(FB_UNSYNCED_KEY);
+    if(editedMeanwhile) syncAgain=true; else localStorage.removeItem(UNSYNCED_KEY);
     setSyncBadge('online');
   }catch(e){
     setSyncBadge('offline');
@@ -331,28 +325,36 @@ function scheduleSync(){
   clearTimeout(syncTimer);
   syncTimer=setTimeout(()=>{ syncNow(); }, 400);
 }
-window.addEventListener('online', ()=>{ if(cloudConfigured) connectFirebase(); });
+// Check for other phones' changes regularly while the app is open.
+function startPolling(){
+  clearInterval(pollTimer);
+  if(!cloudConfigured) return;
+  pollTimer=setInterval(()=>{ if(document.visibilityState==='visible' && navigator.onLine) syncNow(); }, POLL_MS);
+}
+window.addEventListener('online', ()=>{ if(cloudConfigured) syncNow(); });
 window.addEventListener('offline', ()=>{ if(cloudConfigured) setSyncBadge('offline'); });
-document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && cloudConfigured && navigator.onLine) connectFirebase(); });
-function saveCloudSetup(configText, code){
-  try{
-    const cfg = JSON.parse(configText);
-    if(!cfg.apiKey || !cfg.projectId) throw new Error('bad config');
-    if(!code) { alert('Enter or generate an access code first.'); return false; }
-    localStorage.setItem(FB_CONFIG_KEY, JSON.stringify(cfg));
-    localStorage.setItem(FB_CODE_KEY, code);
-  }catch(e){ alert('That doesn\'t look like a valid Firebase config — paste the whole object exactly as Firebase gave it to you.'); return false; }
-  render();
-  connectFirebase();
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && cloudConfigured && navigator.onLine) syncNow(); });
+function connectWithCode(raw){
+  const code=normalizeCode(raw);
+  if(code.length<12){ alert('Please enter the full access code (it is 20 letters and numbers).'); return false; }
+  localStorage.setItem(CODE_KEY, code);
+  localStorage.setItem(UNSYNCED_KEY,'1');
+  cloudConfigured=isCloudConfigured();
+  render(); setSyncBadge('syncing'); syncNow(); startPolling();
   return true;
 }
+function startNewShared(){
+  if(!confirm('Start sharing this phone\'s data? You\'ll get a code to type into other phones.')) return;
+  connectWithCode(genAccessCode());
+}
+function copyCode(){
+  const c=accessCode();
+  if(navigator.clipboard) navigator.clipboard.writeText(c).then(()=>alert('Code copied. Send it to the other phone (e.g. on WhatsApp).')).catch(()=>{});
+}
 function disconnectCloud(){
-  if(!confirm('Stop syncing this device to the cloud? Your data here stays, but it will no longer update other devices or receive their changes.')) return;
-  localStorage.removeItem(FB_CONFIG_KEY); localStorage.removeItem(FB_CODE_KEY); localStorage.removeItem(FB_UNSYNCED_KEY);
-  if(fsUnsub) fsUnsub();
-  fsUnsub=null; fsDoc=null; cloudConfigured=false; setSyncBadge(null); render();
-  // A different config needs a fresh page so Firebase can be set up again.
-  setTimeout(()=>location.reload(), 300);
+  if(!confirm('Stop syncing this phone? Your data here stays, but it will no longer update other phones or receive their changes.')) return;
+  localStorage.removeItem(CODE_KEY); localStorage.removeItem(UNSYNCED_KEY);
+  cloudConfigured=false; remoteVersion=null; clearInterval(pollTimer); setSyncBadge(null); render();
 }
 
 // ---- Installing on a phone ----
@@ -392,7 +394,7 @@ function initApp(){
   render();
   cloudConfigured = isCloudConfigured();
   setSyncBadge(cloudConfigured ? (navigator.onLine?'syncing':'offline') : null);
-  if(cloudConfigured) connectFirebase();
+  if(cloudConfigured){ syncNow(); startPolling(); }
   // Ask the browser not to clear this app's saved data when the phone is low on space.
   if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{});
   if('serviceWorker' in navigator){
@@ -522,23 +524,22 @@ function searchHTML(){
   <div id="searchOut"></div></div>`;
 }
 function cloudSetupHTML(){
-  const configured = isCloudConfigured();
-  if(configured){
-    const code = localStorage.getItem(FB_CODE_KEY);
-    return `<div class="section"><h3 style="margin-top:0">Cloud sync</h3>
-    <p class="msg" style="margin-top:-6px">This device syncs to your Firebase project. Share this device's access code with your father's/others' phones (Settings → Cloud sync → "I have a code") to show them the same live data. Changes you make with no internet are kept on this phone and merged in automatically when you're back online.</p>
-    <div class="field"><label>Access code (share this with other devices)</label><input readonly value="${esc(code)}" onclick="this.select()"></div>
-    <button class="sm danger" onclick="disconnectCloud()">Disconnect this device</button>
+  if(!cloudAvailable()) return '';
+  if(isCloudConfigured()){
+    const code = accessCode();
+    return `<div class="section"><h3 style="margin-top:0">Share with other phones</h3>
+    <p class="msg" style="margin-top:-6px">This phone is sharing its data. To show the same rooms, tenants and rent on another phone, open PG Manager there, go to Settings → "Share with other phones", and type this code under <b>I have a code</b>. Changes made with no internet are kept on the phone and merged in when it's back online.</p>
+    <div class="field"><label>Access code</label><div style="display:flex;gap:6px"><input readonly value="${esc(code)}" onclick="this.select()" style="font-family:monospace;font-size:15px"><button class="sm" onclick="copyCode()">Copy</button></div></div>
+    <p class="msg">Treat this code like a password: anyone who has it can see and change this data.</p>
+    <button class="sm danger" onclick="disconnectCloud()">Stop sharing on this phone</button>
     </div>`;
   }
-  return `<div class="section"><h3 style="margin-top:0">Cloud sync (optional)</h3>
-  <p class="msg" style="margin-top:-6px">Connect this device to a free Firebase project so every phone with the same access code sees the same rooms/tenants/rent live. Without this, data stays only on this device. Ask Claude for help creating a free Firebase project if you haven't already — it takes about 10 minutes, once.</p>
-  <div class="field"><label>Firebase config (paste the whole object from your Firebase project settings)</label>
-  <textarea id="fbConfig" rows="5" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...", ...}' style="width:100%;font-family:monospace;font-size:11.5px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px"></textarea></div>
-  <div class="field"><label>Access code</label>
-  <div style="display:flex;gap:6px"><input id="fbCode" placeholder="Shared secret code for this household's data"><button class="sm" onclick="document.getElementById('fbCode').value=genAccessCode()">Generate</button></div>
-  <p class="msg" style="margin-top:4px">First device: tap Generate, then share the code with other phones. Other devices: paste the same config and the same code here.</p></div>
-  <button class="btn" onclick="saveCloudSetup(document.getElementById('fbConfig').value, document.getElementById('fbCode').value.trim())">Connect</button>
+  return `<div class="section"><h3 style="margin-top:0">Share with other phones</h3>
+  <p class="msg" style="margin-top:-6px">Keep the same rooms, tenants and rent on more than one phone. Without this, data stays only on this phone.</p>
+  <p style="font-size:13px;margin:10px 0 6px"><b>First phone</b> (the one with your data):</p>
+  <button class="btn" onclick="startNewShared()">Start sharing &amp; get a code</button>
+  <p style="font-size:13px;margin:16px 0 6px"><b>I have a code</b> (every other phone):</p>
+  <div style="display:flex;gap:6px"><input id="joinCode" placeholder="Type the code from the first phone" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" style="font-family:monospace"><button class="btn" onclick="connectWithCode(document.getElementById('joinCode').value)">Join</button></div>
   </div>`;
 }
 function settingsHTML(){
