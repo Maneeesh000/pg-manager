@@ -11,7 +11,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="PG Manager">
-<meta name="description" content="Manage PG rooms, tenants, rent and advances. Works offline and syncs when online.">
+<meta name="description" content="Manage PG rooms, tenants, rent and deposits. Works offline and syncs when online.">
 <title>PG Manager</title>
 <style>
 :root{
@@ -468,13 +468,41 @@ function payButton(t){
 }
 function floorOf(id){ return id.length===3 ? id[0] : id.slice(0,-2); }
 
+// ---- Deposits ----
+// The deposit amount is usually the same for everyone (set it once in
+// Settings). Whether it was actually paid is recorded separately, so you
+// know who to refund when they vacate.
+const DEPOSIT_KEY='pgDefaultDeposit';
+function defaultDeposit(){ return localStorage.getItem(DEPOSIT_KEY)||''; }
+function setDefaultDeposit(v){ v=String(v||'').trim(); if(v) localStorage.setItem(DEPOSIT_KEY,v); else localStorage.removeItem(DEPOSIT_KEY); }
+function rupees(n){ return '₹'+Number(n||0).toLocaleString('en-IN'); }
+function depositBadge(t){
+  if(!Number(t.advanceAmount)) return '<span class="badge vacant">No deposit</span>';
+  return t.advancePaid ? `<span class="badge paid">${rupees(t.advanceAmount)} paid</span>` : `<span class="badge unpaid">${rupees(t.advanceAmount)} not paid</span>`;
+}
+function depositButton(t){
+  if(!Number(t.advanceAmount)) return '';
+  return t.advancePaid ? `<button class="sm" onclick="toggleAdvance('${t.id}')">Undo deposit</button>` : `<button class="sm pay" onclick="toggleAdvance('${t.id}')">✓ Deposit paid</button>`;
+}
+function refundText(t){
+  if(!Number(t.advanceAmount)) return '<span class="vacant">No deposit</span>';
+  return t.advancePaid ? `<b style="color:var(--good)">Refund ${rupees(t.advanceAmount)}</b>` : `<b style="color:var(--bad)">Not paid, nothing to refund</b>`;
+}
+function depositFields(prefix, t){
+  const amt = t ? (t.advanceAmount||'') : defaultDeposit();
+  const paid = t ? !!t.advancePaid : false;
+  return `<div class="field"><label>Deposit amount (₹)</label><input type="number" id="${prefix}Advance" value="${esc(amt)}"></div>
+    <div class="field"><label>Deposit paid?</label><select id="${prefix}AdvancePaid"><option value="no" ${paid?'':'selected'}>Not paid yet</option><option value="yes" ${paid?'selected':''}>Paid</option></select></div>`;
+}
+
 function dashboardHTML(){
   const occupied = state.tenants.length;
   const expected = state.tenants.filter(owesThisMonth).reduce((s,t)=>s+Number(t.rent||0),0);
   const collected = state.tenants.filter(isPaid).reduce((s,t)=>s+Number(t.rent||0),0);
   const pendingList = state.tenants.filter(isUnpaid);
   const pendingAmt = pendingList.reduce((s,t)=>s+Number(t.rent||0),0);
-  const advancePending = state.tenants.filter(t=>!t.advancePaid);
+  const advancePending = state.tenants.filter(t=>!t.advancePaid && Number(t.advanceAmount)>0);
+  const depositsHeld = state.tenants.filter(t=>t.advancePaid).reduce((s,t)=>s+Number(t.advanceAmount||0),0);
   const vacatingList = state.tenants.filter(t=>t.vacateDate).sort((a,b)=>a.vacateDate<b.vacateDate?-1:1);
   const totalBeds = state.rooms.reduce((s,r)=>s+r.capacity,0);
   return `
@@ -488,7 +516,8 @@ function dashboardHTML(){
     <div class="card"><div class="n" style="color:var(--good)">₹${collected.toLocaleString('en-IN')}</div><div class="l">Collected (${month})</div></div>
     <div class="card"><div class="n" style="color:var(--bad)">₹${pendingAmt.toLocaleString('en-IN')}</div><div class="l">Pending (${month})</div></div>
     <div class="card"><div class="n">${pendingList.length}</div><div class="l">Tenants pending</div></div>
-    <div class="card"><div class="n" style="color:var(--warn)">${advancePending.length}</div><div class="l">Advance pending</div></div>
+    <div class="card"><div class="n" style="color:var(--warn)">${advancePending.length}</div><div class="l">Deposit not paid</div></div>
+    <div class="card"><div class="n">${rupees(depositsHeld)}</div><div class="l">Deposits held</div></div>
     <div class="card"><div class="n" style="color:var(--bad)">${vacatingList.length}</div><div class="l">Vacating</div></div>
   </div>
   <div class="section"><h3 style="margin-top:0">Rent for ${MONTHS[Number(month.slice(5,7))-1]} ${month.slice(0,4)}</h3>
@@ -500,13 +529,13 @@ function dashboardHTML(){
     return (order[sa.st]-order[sb.st]) || sa.due.localeCompare(sb.due) || a.roomId.localeCompare(b.roomId,undefined,{numeric:true});
   }).map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>${payButton(t)}</td></tr>`).join('') || '<tr><td colspan=6 class="vacant">No tenants yet</td></tr>'}
   </table></div></div>
-  <div class="section"><h3 style="margin-top:0">Pending advance</h3>
-  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Advance due</th><th></th></tr>
-  ${advancePending.map(t=>`<tr><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.advanceAmount||0).toLocaleString('en-IN')}</td><td><button class="sm" onclick="toggleAdvance('${t.id}')">Mark received</button></td></tr>`).join('') || '<tr><td colspan=5 class="vacant">No advance pending 🎉</td></tr>'}
+  <div class="section"><h3 style="margin-top:0">Deposit not paid (${advancePending.length})</h3>
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Deposit</th><th></th></tr>
+  ${advancePending.map(t=>`<tr><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${rupees(t.advanceAmount)}</td><td>${depositButton(t)}</td></tr>`).join('') || '<tr><td colspan=5 class="vacant">Everyone has paid their deposit 🎉</td></tr>'}
   </table></div></div>
   <div class="section"><h3 style="margin-top:0">Vacating soon</h3>
-  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Vacating on</th></tr>
-  ${vacatingList.map(t=>`<tr class="vacating"><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.vacateDate)}</td></tr>`).join('') || '<tr><td colspan=4 class="vacant">No one has given notice</td></tr>'}
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Vacating on</th><th>Deposit</th></tr>
+  ${vacatingList.map(t=>`<tr class="vacating"><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.vacateDate)}</td><td>${refundText(t)}</td></tr>`).join('') || '<tr><td colspan=5 class="vacant">No one has given notice</td></tr>'}
   </table></div></div>`;
 }
 function roomsHTML(){
@@ -538,12 +567,12 @@ function tenantsHTML(){
     <div class="field"><label>Rent due monthly from</label><input type="date" id="tRentStart" value="${editing?esc(rentStartOf(editing)):''}" data-auto="${editing&&editing.rentStart&&editing.rentStart!==editing.joinDate?'':'1'}" oninput="this.dataset.auto=''"></div>
     <div class="field"><label>Room</label><select id="tRoom">${roomOptionsHTML(editingId)||'<option value="">No vacant beds</option>'}</select></div>
     <div class="field"><label>Monthly rent (₹)</label><input type="number" id="tRent" value="${editing?editing.rent:''}"></div>
-    <div class="field"><label>Advance paid (₹)</label><input type="number" id="tAdvance" value="${editing?editing.advanceAmount:''}"></div>
+    ${depositFields('t', editing)}
     <div class="field" style="align-self:end"><button class="btn" onclick="saveTenant()">${editing?'Save changes':'Add tenant'}</button> ${editing?'<button class="sm" onclick="cancelEdit()">Cancel</button>':''}</div>
   </div></div>
   <div class="section"><h3 style="margin-top:0">All tenants — ${month} status</h3>
-  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Joined</th><th>Rent due on</th><th>Rent</th><th>This month</th><th>Advance</th><th>Vacating on</th><th></th></tr>
-  ${state.tenants.map(t=>{return `<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.joinDate)}</td><td>${rentStartOf(t)?Number(rentStartOf(t).slice(8,10))+' of every month':'1st of every month'}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>₹${Number(t.advanceAmount||0).toLocaleString('en-IN')} <span class="badge ${t.advancePaid?'paid':'unpaid'}">${t.advancePaid?'received':'due'}</span></td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:140px"></td><td>${payButton(t)}<button class="sm" onclick="toggleAdvance('${t.id}')">${t.advancePaid?'Undo advance':'Advance received'}</button><button class="sm" onclick="startEdit('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`;}).join('') || '<tr><td colspan=10 class="vacant">No tenants yet</td></tr>'}
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Joined</th><th>Rent due on</th><th>Rent</th><th>This month</th><th>Deposit</th><th>Vacating on</th><th></th></tr>
+  ${state.tenants.map(t=>{return `<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.joinDate)}</td><td>${rentStartOf(t)?Number(rentStartOf(t).slice(8,10))+' of every month':'1st of every month'}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>${depositBadge(t)}</td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:140px"></td><td>${payButton(t)}${depositButton(t)}<button class="sm" onclick="startEdit('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`;}).join('') || '<tr><td colspan=10 class="vacant">No tenants yet</td></tr>'}
   </table></div></div>`;
 }
 function searchHTML(){
@@ -553,7 +582,7 @@ function searchHTML(){
   <div class="chiprow">
     <button class="chip" onclick="quickFilter('vacant')">Vacant rooms</button>
     <button class="chip" onclick="quickFilter('unpaid')">Unpaid this month</button>
-    <button class="chip" onclick="quickFilter('advance')">Advance pending</button>
+    <button class="chip" onclick="quickFilter('advance')">Deposit not paid</button>
     <button class="chip" onclick="quickFilter('vacating')">Vacating soon</button>
   </div>
   <div id="searchOut"></div></div>`;
@@ -579,7 +608,11 @@ function cloudSetupHTML(){
 }
 function settingsHTML(){
   return installHTML() + cloudSetupHTML() +
-  `<div class="section"><h3 style="margin-top:0">Backup</h3>
+  `<div class="section"><h3 style="margin-top:0">Deposit</h3>
+  <p class="msg" style="margin-top:-6px">The usual deposit amount. It's filled in automatically when you add a tenant, and you can still change it for one person.</p>
+  <div style="display:flex;gap:6px;max-width:320px"><input type="number" id="defDeposit" placeholder="e.g. 10000" value="${esc(defaultDeposit())}"><button class="btn" onclick="setDefaultDeposit(document.getElementById('defDeposit').value);alert('Saved')">Save</button></div>
+  </div>
+  <div class="section"><h3 style="margin-top:0">Backup</h3>
   <p class="msg" style="margin-top:-6px">A downloadable copy of everything, independent of cloud sync — good to keep in your Google Drive.</p>
   <button class="sm" onclick="exportBackup()">⬇ Download backup (.json)</button>
   <button class="sm" onclick="document.getElementById('importFile').click()">⬆ Restore from backup</button>
@@ -652,8 +685,8 @@ function syncRentStart(joinId, startId){
   const j=document.getElementById(joinId), r=document.getElementById(startId);
   if(j && r && (r.dataset.auto==='1' || !r.value)){ r.value=j.value; r.dataset.auto='1'; }
 }
-function createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount}){
-  state.tenants.push({id:'t'+Date.now()+Math.random().toString(36).slice(2,7),name,phone,joinDate,rentStart:rentStart||joinDate||'',roomId,rent,advanceAmount:Number(advanceAmount||0),advancePaid:Number(advanceAmount||0)>0,vacateDate:'',payments:{}});
+function createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid}){
+  state.tenants.push({id:'t'+Date.now()+Math.random().toString(36).slice(2,7),name,phone,joinDate,rentStart:rentStart||joinDate||'',roomId,rent,advanceAmount:Number(advanceAmount||0),advancePaid:advancePaid===undefined?Number(advanceAmount||0)>0:!!advancePaid,vacateDate:'',payments:{}});
 }
 function toggleAdvance(id){
   const t=state.tenants.find(x=>x.id===id); if(!t) return;
@@ -673,13 +706,14 @@ function saveTenant(){
   const roomId=document.getElementById('tRoom').value;
   const rent=Number(document.getElementById('tRent').value||0);
   const advanceAmount=Number(document.getElementById('tAdvance').value||0);
+  const advancePaid=document.getElementById('tAdvancePaid').value==='yes';
   if(!name||!roomId||!rent){alert('Please fill name, room and rent');return;}
   if(editingId){
     const t=state.tenants.find(x=>x.id===editingId);
-    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount}); }
+    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid}); }
     editingId=null;
   } else {
-    createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount});
+    createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid});
   }
   save(); render();
 }
@@ -690,15 +724,15 @@ function roomModalHTML(id){
   const free=r.capacity-occ.length;
   return `<div class="modal-head"><h3>Room ${r.id} · ${r.type}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
   <p class="msg" style="margin-top:-6px">${occ.length}/${r.capacity} occupied${free>0?` · ${free} bed${free>1?'s':''} free`:''}</p>
-  ${occ.length?`<div class="wrap"><table><tr><th>Name</th><th>Phone</th><th>Rent</th><th>Advance</th><th>Vacating</th><th></th></tr>
-  ${occ.map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')} ${statusBadge(t)}</td><td><span class="badge ${t.advancePaid?'paid':'unpaid'}">${t.advancePaid?'received':'due'}</span></td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:130px"></td><td>${payButton(t)}<button class="sm" onclick="editFromModal('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`).join('')}
+  ${occ.length?`<div class="wrap"><table><tr><th>Name</th><th>Phone</th><th>Rent</th><th>Deposit</th><th>Vacating</th><th></th></tr>
+  ${occ.map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')} ${statusBadge(t)}</td><td>${depositBadge(t)}</td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:130px"></td><td>${payButton(t)}${depositButton(t)}<button class="sm" onclick="editFromModal('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`).join('')}
   </table></div>`:''}
   ${free>0?`<div class="field" style="margin-top:10px"><label>Name</label><input id="mName"></div>
   <div class="field"><label>Phone</label><input id="mPhone"></div>
   <div class="field"><label>Join date</label><input type="date" id="mJoin" onchange="syncRentStart('mJoin','mRentStart')"></div>
   <div class="field"><label>Rent due monthly from</label><input type="date" id="mRentStart" data-auto="1" oninput="this.dataset.auto=''"></div>
   <div class="field"><label>Monthly rent (₹)</label><input type="number" id="mRent"></div>
-  <div class="field"><label>Advance paid (₹)</label><input type="number" id="mAdvance"></div>
+  ${depositFields('m', null)}
   <button class="btn" onclick="addTenantToRoom('${r.id}')">Add tenant to ${r.id}</button>`
   :'<p class="msg">This room is full.</p>'}`;
 }
@@ -718,8 +752,9 @@ function addTenantToRoom(roomId){
   const rentStart=document.getElementById('mRentStart').value||joinDate;
   const rent=Number(document.getElementById('mRent').value||0);
   const advanceAmount=Number(document.getElementById('mAdvance').value||0);
+  const advancePaid=document.getElementById('mAdvancePaid').value==='yes';
   if(!name||!rent){alert('Please fill name and rent');return;}
-  createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount});
+  createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid});
   save(); render(); renderModal();
 }
 function changeRoomType(id,type){
@@ -801,8 +836,8 @@ function quickFilter(kind){
     const tenants=state.tenants.filter(isUnpaid);
     renderSearchResults([], tenants, 'Everyone has paid this month 🎉');
   } else if(kind==='advance'){
-    const tenants=state.tenants.filter(t=>!t.advancePaid);
-    renderSearchResults([], tenants, 'No advance pending.');
+    const tenants=state.tenants.filter(t=>!t.advancePaid && Number(t.advanceAmount)>0);
+    renderSearchResults([], tenants, 'Everyone has paid their deposit.');
   } else if(kind==='vacating'){
     const tenants=state.tenants.filter(t=>t.vacateDate).sort((a,b)=>a.vacateDate<b.vacateDate?-1:1);
     renderSearchResults([], tenants, 'No one has given notice.');
