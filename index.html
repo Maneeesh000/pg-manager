@@ -9,7 +9,9 @@
 <meta name="theme-color" content="#2563eb">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="PG Manager">
+<meta name="description" content="Manage PG rooms, tenants, rent and advances. Works offline and syncs when online.">
 <title>PG Manager</title>
 <style>
 :root{
@@ -90,6 +92,10 @@ tr.arrears td{color:var(--bad);font-weight:600}
 .modal-close{background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:var(--muted);padding:2px 6px;border-radius:6px;transition:background-color .15s ease}
 .modal-close:hover{background:rgba(127,127,127,.15)}
 .chiprow{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+#installBtn{margin-left:8px;padding:5px 10px;font-size:11.5px;border-radius:8px;border:none;background:var(--accent);color:var(--accent-text);font-weight:600;cursor:pointer}
+#updateBar{position:fixed;left:12px;right:12px;bottom:calc(70px + env(safe-area-inset-bottom,0px));background:var(--text);color:var(--bg);border-radius:10px;padding:10px 14px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;z-index:40}
+#updateBar.hide{display:none}
+#updateBar button{background:var(--accent);color:var(--accent-text);border:none;border-radius:8px;padding:6px 12px;font-weight:600;cursor:pointer}
 .chip{padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;cursor:pointer}
 </style>
 </head>
@@ -97,6 +103,7 @@ tr.arrears td{color:var(--bad);font-weight:600}
 <header>
   <h1>PG Manager</h1>
   <span id="syncBadge" class="localbadge">On this device</span>
+  <button id="installBtn" class="hide" onclick="installApp()">Install</button>
 </header>
 <main>
 <div id="loading" class="msg">Loading...</div>
@@ -109,6 +116,7 @@ tr.arrears td{color:var(--bad);font-weight:600}
   <button data-t="search"><span class="ic">🔍</span>Search</button>
   <button data-t="settings"><span class="ic">⚙️</span>Settings</button>
 </nav>
+<div id="updateBar" class="hide"><span>A new version of PG Manager is ready.</span><button onclick="location.reload()">Reload</button></div>
 <div id="modalOverlay"><div id="modalDialog" class="dialog"></div></div>
 <script>
 let state=null, month=new Date().toISOString().slice(0,7), tab='dash', editingId=null, modalRoomId=null;
@@ -146,86 +154,191 @@ function sortedRooms(){ return state.rooms.slice().sort((a,b)=>Number(a.id)-Numb
 
 const LOCAL_KEY='pgManagerState_v1';
 const FB_CONFIG_KEY='pgFirebaseConfig', FB_CODE_KEY='pgAccessCode', FB_UNSYNCED_KEY='pgUnsynced';
+const TOMBSTONE_TTL=180*24*60*60*1000; // forget deletions after 180 days
+
+// ---- Local storage (the source of truth on this device) ----
+// Every room and tenant carries its own updatedAt, and deletions are kept as
+// tombstones in state.deleted, so two phones that both edited while offline
+// can be merged record by record instead of one overwriting the other.
+let baseline={}; // key -> JSON of each record as last saved, used to detect what changed
+function recKey(kind,id){ return kind+':'+id; }
+function stripMeta(r){ const {updatedAt,...rest}=r; return JSON.stringify(rest); }
+function eachRecord(st, fn){
+  (st.rooms||[]).forEach(r=>fn('room',r));
+  (st.tenants||[]).forEach(t=>fn('tenant',t));
+}
+function resetBaseline(){
+  baseline={};
+  eachRecord(state,(k,r)=>{ baseline[recKey(k,r.id)]=stripMeta(r); });
+}
+function normalizeState(st){
+  st.rooms=st.rooms||[]; st.tenants=st.tenants||[]; st.deleted=st.deleted||{};
+  st.tenants.forEach(t=>{ t.payments=t.payments||{}; });
+  return st;
+}
 function loadLocal(){
-  try{ const raw=localStorage.getItem(LOCAL_KEY); return raw?JSON.parse(raw):null; }catch(e){ return null; }
+  try{ const raw=localStorage.getItem(LOCAL_KEY); return raw?normalizeState(JSON.parse(raw)):null; }catch(e){ return null; }
 }
 function saveLocal(){
   try{ localStorage.setItem(LOCAL_KEY, JSON.stringify(state)); }catch(e){ alert('Could not save — your browser storage may be full or in private mode.'); }
 }
+// Call after every change. Works out which records changed or were removed
+// since the last save, stamps them, then saves locally and queues a sync.
 function save(){
-  state.updatedAt = Date.now();
+  const now=Date.now();
+  normalizeState(state);
+  const present=new Set();
+  eachRecord(state,(k,r)=>{
+    const key=recKey(k,r.id); present.add(key);
+    if(baseline[key]!==stripMeta(r)){ r.updatedAt=now; delete state.deleted[key]; }
+  });
+  Object.keys(baseline).forEach(key=>{ if(!present.has(key)) state.deleted[key]=now; });
+  state.updatedAt=now;
   saveLocal();
-  pushCloud();
+  resetBaseline();
+  if(cloudConfigured){ localStorage.setItem(FB_UNSYNCED_KEY,'1'); if(!navigator.onLine) setSyncBadge('offline'); scheduleSync(); }
+}
+
+// Merge two copies of the data: for each room/tenant keep the newer version,
+// and drop anything that was deleted after its last edit.
+function mergeStates(a, b){
+  if(!b) return normalizeState(JSON.parse(JSON.stringify(a)));
+  a=normalizeState(JSON.parse(JSON.stringify(a)));
+  b=normalizeState(JSON.parse(JSON.stringify(b)));
+  const cutoff=Date.now()-TOMBSTONE_TTL;
+  const deleted={};
+  [a.deleted,b.deleted].forEach(d=>Object.entries(d).forEach(([k,ts])=>{ if(ts>cutoff && ts>(deleted[k]||0)) deleted[k]=ts; }));
+  function pick(kind, listA, listB, docA, docB){
+    const map=new Map();
+    const consider=(r,docTs)=>{
+      const ts=r.updatedAt||docTs||0; const key=String(r.id);
+      const cur=map.get(key);
+      if(!cur || ts>cur.ts) map.set(key,{r,ts});
+    };
+    listA.forEach(r=>consider(r,docA)); listB.forEach(r=>consider(r,docB));
+    const out=[];
+    map.forEach(({r,ts},id)=>{
+      const del=deleted[recKey(kind,id)];
+      if(del && del>=ts) return;
+      if(del) delete deleted[recKey(kind,id)];
+      out.push(r);
+    });
+    return out;
+  }
+  // Records saved before per-record timestamps existed fall back to their copy's overall timestamp.
+  const merged={
+    rooms: pick('room', a.rooms, b.rooms, a.updatedAt, b.updatedAt),
+    tenants: pick('tenant', a.tenants, b.tenants, a.updatedAt, b.updatedAt),
+    deleted,
+    updatedAt: Math.max(a.updatedAt||0, b.updatedAt||0)
+  };
+  return merged;
+}
+function sameData(x, y){
+  if(!x || !y) return false;
+  const canon=st=>JSON.stringify({
+    rooms:(st.rooms||[]).slice().sort((p,q)=>String(p.id).localeCompare(String(q.id))).map(r=>Object.keys(r).sort().reduce((o,k)=>(o[k]=r[k],o),{})),
+    tenants:(st.tenants||[]).slice().sort((p,q)=>String(p.id).localeCompare(String(q.id))).map(t=>({...Object.keys(t).sort().reduce((o,k)=>(o[k]=t[k],o),{}),payments:Object.keys(t.payments||{}).sort().reduce((o,k)=>(o[k]=t.payments[k],o),{})})),
+    deleted:Object.keys(st.deleted||{}).sort().reduce((o,k)=>(o[k]=st.deleted[k],o),{})
+  });
+  return canon(x)===canon(y);
+}
+// Replace local data with a merged copy (only re-render if something changed).
+function applyMerged(merged){
+  if(sameData(state, merged)) return;
+  state=merged; saveLocal(); resetBaseline(); render(); if(modalRoomId) renderModal();
 }
 
 // ---- Cloud sync (optional, via your own free Firebase project) ----
-let fsDoc=null, fsGetDoc=null, fsSetDoc=null, fsOnSnapshot=null, cloudConfigured=false;
+let fsDb=null, fsDoc=null, fsRunTransaction=null, fsOnSnapshot=null, fsUnsub=null, cloudConfigured=false, connecting=null, syncing=false, syncAgain=false, syncTimer=null;
 function isCloudConfigured(){ return !!(localStorage.getItem(FB_CONFIG_KEY) && localStorage.getItem(FB_CODE_KEY)); }
 function setSyncBadge(mode){
   const b=document.getElementById('syncBadge'); if(!b) return;
   b.classList.remove('online','syncing','offline');
   if(!cloudConfigured){ b.textContent='On this device'; return; }
+  const pending=!!localStorage.getItem(FB_UNSYNCED_KEY);
   if(mode==='online'){ b.classList.add('online'); b.textContent='Synced'; }
   else if(mode==='syncing'){ b.classList.add('syncing'); b.textContent='Syncing…'; }
-  else { b.classList.add('offline'); b.textContent='Offline'; }
+  else { b.classList.add('offline'); b.textContent=pending?'Offline · changes saved, will sync':'Offline'; }
 }
 function genAccessCode(){
   const bytes=new Uint8Array(15); crypto.getRandomValues(bytes);
   return Array.from(bytes,b=>b.toString(36).padStart(2,'0')).join('').slice(0,20);
 }
-async function connectFirebase(){
+function connectFirebase(){
   cloudConfigured = isCloudConfigured();
-  if(!cloudConfigured){ setSyncBadge('offline'); return; }
+  if(!cloudConfigured){ setSyncBadge(null); return Promise.resolve(); }
+  if(fsDoc) return syncNow();
+  if(connecting) return connecting;
   setSyncBadge(navigator.onLine?'syncing':'offline');
-  try{
-    const cfg = JSON.parse(localStorage.getItem(FB_CONFIG_KEY));
-    const code = localStorage.getItem(FB_CODE_KEY);
-    const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js');
-    const { getFirestore, doc, getDoc, setDoc, onSnapshot } = await import('https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js');
-    const app = initializeApp(cfg);
-    const dbInst = getFirestore(app);
-    fsDoc = doc(dbInst, 'pgmanager', code);
-    fsGetDoc = getDoc; fsSetDoc = setDoc; fsOnSnapshot = onSnapshot;
-    const snap = await fsGetDoc(fsDoc);
-    const cloud = snap.exists() ? snap.data() : null;
-    if(cloud && (!state.updatedAt || (cloud.updatedAt||0) > state.updatedAt)){
-      state = cloud; saveLocal(); render(); if(modalRoomId) renderModal();
-    } else {
-      await fsSetDoc(fsDoc, state);
-    }
-    localStorage.removeItem(FB_UNSYNCED_KEY);
-    setSyncBadge('online');
-    fsOnSnapshot(fsDoc, snap=>{
-      if(!snap.exists()) return;
-      const incoming = snap.data();
-      if((incoming.updatedAt||0) > (state.updatedAt||0)){
-        state = incoming; saveLocal(); render(); if(modalRoomId) renderModal();
-      }
-    });
-  }catch(e){
-    localStorage.setItem(FB_UNSYNCED_KEY,'1');
-    setSyncBadge('offline');
-  }
+  connecting=(async()=>{
+    try{
+      const cfg = JSON.parse(localStorage.getItem(FB_CONFIG_KEY));
+      const code = localStorage.getItem(FB_CODE_KEY);
+      const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js');
+      const { getFirestore, doc, runTransaction, onSnapshot } = await import('https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js');
+      const app = getApps().length ? getApps()[0] : initializeApp(cfg);
+      fsDb = getFirestore(app);
+      fsDoc = doc(fsDb, 'pgmanager', code);
+      fsRunTransaction = runTransaction; fsOnSnapshot = onSnapshot;
+      await syncNow();
+      if(fsUnsub) fsUnsub();
+      fsUnsub = fsOnSnapshot(fsDoc, snap=>{
+        if(!snap.exists() || snap.metadata.hasPendingWrites) return;
+        const remote = snap.data();
+        const merged = mergeStates(state, remote);
+        applyMerged(merged);
+        // This device has changes the cloud doesn't: push them.
+        if(!sameData(merged, normalizeState(remote))) scheduleSync();
+      }, ()=>setSyncBadge('offline'));
+    }catch(e){
+      fsDoc=null;
+      setSyncBadge('offline');
+    }finally{ connecting=null; }
+  })();
+  return connecting;
 }
-async function pushCloud(){
+// Read the cloud copy, merge it with this device's copy, and write the result
+// back in one transaction, so two phones saving at once can't clobber each other.
+async function syncNow(){
   if(!cloudConfigured) return;
-  if(!fsDoc || !navigator.onLine){ localStorage.setItem(FB_UNSYNCED_KEY,'1'); setSyncBadge('offline'); return; }
-  setSyncBadge('syncing');
+  if(!fsDoc){ return connectFirebase(); }
+  if(!navigator.onLine){ setSyncBadge('offline'); return; }
+  if(syncing){ syncAgain=true; return; }
+  syncing=true; setSyncBadge('syncing');
   try{
-    await fsSetDoc(fsDoc, state);
-    localStorage.removeItem(FB_UNSYNCED_KEY);
+    const local = JSON.parse(JSON.stringify(state));
+    const merged = await fsRunTransaction(fsDb, async tx=>{
+      const snap = await tx.get(fsDoc);
+      const remote = snap.exists() ? snap.data() : null;
+      const m = mergeStates(local, remote);
+      if(!remote || !sameData(m, normalizeState(remote))) tx.set(fsDoc, m);
+      return m;
+    });
+    // Keep anything edited on this device while the sync was in flight.
+    const editedMeanwhile = state.updatedAt !== local.updatedAt;
+    applyMerged(editedMeanwhile ? mergeStates(state, merged) : merged);
+    if(editedMeanwhile) syncAgain=true; else localStorage.removeItem(FB_UNSYNCED_KEY);
     setSyncBadge('online');
   }catch(e){
-    localStorage.setItem(FB_UNSYNCED_KEY,'1');
     setSyncBadge('offline');
+  }finally{
+    syncing=false;
+    if(syncAgain){ syncAgain=false; scheduleSync(); }
   }
 }
-window.addEventListener('online', ()=>{ if(cloudConfigured && localStorage.getItem(FB_UNSYNCED_KEY)) pushCloud(); else if(cloudConfigured) setSyncBadge('online'); });
+function scheduleSync(){
+  clearTimeout(syncTimer);
+  syncTimer=setTimeout(()=>{ syncNow(); }, 400);
+}
+window.addEventListener('online', ()=>{ if(cloudConfigured) connectFirebase(); });
 window.addEventListener('offline', ()=>{ if(cloudConfigured) setSyncBadge('offline'); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && cloudConfigured && navigator.onLine) connectFirebase(); });
 function saveCloudSetup(configText, code){
   try{
     const cfg = JSON.parse(configText);
     if(!cfg.apiKey || !cfg.projectId) throw new Error('bad config');
+    if(!code) { alert('Enter or generate an access code first.'); return false; }
     localStorage.setItem(FB_CONFIG_KEY, JSON.stringify(cfg));
     localStorage.setItem(FB_CODE_KEY, code);
   }catch(e){ alert('That doesn\'t look like a valid Firebase config — paste the whole object exactly as Firebase gave it to you.'); return false; }
@@ -236,19 +349,58 @@ function saveCloudSetup(configText, code){
 function disconnectCloud(){
   if(!confirm('Stop syncing this device to the cloud? Your data here stays, but it will no longer update other devices or receive their changes.')) return;
   localStorage.removeItem(FB_CONFIG_KEY); localStorage.removeItem(FB_CODE_KEY); localStorage.removeItem(FB_UNSYNCED_KEY);
-  fsDoc=null; cloudConfigured=false; setSyncBadge('offline'); render();
+  if(fsUnsub) fsUnsub();
+  fsUnsub=null; fsDoc=null; cloudConfigured=false; setSyncBadge(null); render();
+  // A different config needs a fresh page so Firebase can be set up again.
+  setTimeout(()=>location.reload(), 300);
+}
+
+// ---- Installing on a phone ----
+let deferredInstall=null;
+function isStandalone(){ return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone===true; }
+function isIOS(){ return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1); }
+window.addEventListener('beforeinstallprompt', e=>{
+  e.preventDefault(); deferredInstall=e;
+  document.getElementById('installBtn').classList.remove('hide');
+  if(tab==='settings') render();
+});
+window.addEventListener('appinstalled', ()=>{
+  deferredInstall=null; document.getElementById('installBtn').classList.add('hide');
+  if(tab==='settings') render();
+});
+async function installApp(){
+  if(!deferredInstall){ tab='settings'; render(); return; }
+  deferredInstall.prompt();
+  await deferredInstall.userChoice.catch(()=>{});
+  deferredInstall=null; document.getElementById('installBtn').classList.add('hide');
+  if(tab==='settings') render();
+}
+function installHTML(){
+  let body;
+  if(isStandalone()) body='<p class="msg" style="margin-top:-6px">✅ Installed. PG Manager opens from your home screen and works without internet.</p>';
+  else if(deferredInstall) body='<p class="msg" style="margin-top:-6px">Add PG Manager to your home screen so it opens like an app and works offline.</p><button class="btn" onclick="installApp()">Install app</button>';
+  else if(isIOS()) body='<p class="msg" style="margin-top:-6px">On iPhone/iPad (in Safari): tap the <b>Share</b> button, then <b>Add to Home Screen</b>.</p>';
+  else body='<p class="msg" style="margin-top:-6px">On Android (in Chrome): open the <b>⋮</b> menu and tap <b>Install app</b> or <b>Add to Home screen</b>.</p>';
+  return `<div class="section"><h3 style="margin-top:0">Install on this phone</h3>${body}</div>`;
 }
 
 function initApp(){
-  state = loadLocal() || defaultState();
+  state = loadLocal() || normalizeState(defaultState());
+  resetBaseline();
   document.getElementById('loading').classList.add('hide');
   document.getElementById('app').classList.remove('hide');
   render();
   cloudConfigured = isCloudConfigured();
   setSyncBadge(cloudConfigured ? (navigator.onLine?'syncing':'offline') : null);
   if(cloudConfigured) connectFirebase();
+  // Ask the browser not to clear this app's saved data when the phone is low on space.
+  if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{});
   if('serviceWorker' in navigator){
+    const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('service-worker.js').catch(()=>{});
+    navigator.serviceWorker.addEventListener('controllerchange', ()=>{
+      if(hadController) document.getElementById('updateBar').classList.remove('hide');
+    });
   }
 }
 
@@ -374,7 +526,7 @@ function cloudSetupHTML(){
   if(configured){
     const code = localStorage.getItem(FB_CODE_KEY);
     return `<div class="section"><h3 style="margin-top:0">Cloud sync</h3>
-    <p class="msg" style="margin-top:-6px">This device syncs to your Firebase project. Share this device's access code with your father's/others' phones (Settings → Cloud sync → "I have a code") to show them the same live data.</p>
+    <p class="msg" style="margin-top:-6px">This device syncs to your Firebase project. Share this device's access code with your father's/others' phones (Settings → Cloud sync → "I have a code") to show them the same live data. Changes you make with no internet are kept on this phone and merged in automatically when you're back online.</p>
     <div class="field"><label>Access code (share this with other devices)</label><input readonly value="${esc(code)}" onclick="this.select()"></div>
     <button class="sm danger" onclick="disconnectCloud()">Disconnect this device</button>
     </div>`;
@@ -390,7 +542,7 @@ function cloudSetupHTML(){
   </div>`;
 }
 function settingsHTML(){
-  return cloudSetupHTML() +
+  return installHTML() + cloudSetupHTML() +
   `<div class="section"><h3 style="margin-top:0">Backup</h3>
   <p class="msg" style="margin-top:-6px">A downloadable copy of everything, independent of cloud sync — good to keep in your Google Drive.</p>
   <button class="sm" onclick="exportBackup()">⬇ Download backup (.json)</button>
