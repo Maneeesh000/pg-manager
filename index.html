@@ -53,6 +53,9 @@ th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;le
 .badge{padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600}
 .paid{background:rgba(22,163,74,.15);color:var(--good)}
 .unpaid{background:rgba(220,38,38,.15);color:var(--bad)}
+.soon{background:rgba(217,119,6,.15);color:var(--warn)}
+button.sm.pay{background:var(--good);color:#fff;font-weight:600;white-space:nowrap}
+.badge{white-space:nowrap}
 .vacant{color:var(--muted)}
 input,select{background:var(--bg);border:1px solid var(--border);color:var(--text);padding:7px 9px;border-radius:7px;font-size:13px;width:100%}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
@@ -82,7 +85,6 @@ button.btn:active,button.sm:active{transform:scale(.96)}
 tbody tr{transition:background-color .12s ease}
 tbody tr:hover{background:rgba(127,127,127,.07)}
 tr.vacating td{color:var(--bad)}
-tr.arrears td{color:var(--bad);font-weight:600}
 #modalOverlay{position:fixed;inset:0;background:rgba(0,0,0,.42);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50;opacity:0;pointer-events:none;transition:opacity .18s ease}
 #modalOverlay.show{opacity:1;pointer-events:auto}
 .dialog{background:var(--surface);border-radius:12px;max-width:460px;width:100%;max-height:85vh;overflow-y:auto;padding:18px;transform:translateY(10px) scale(.98);opacity:0;transition:transform .2s ease,opacity .2s ease}
@@ -119,7 +121,9 @@ tr.arrears td{color:var(--bad);font-weight:600}
 <div id="updateBar" class="hide"><span>A new version of PG Manager is ready.</span><button onclick="location.reload()">Reload</button></div>
 <div id="modalOverlay"><div id="modalDialog" class="dialog"></div></div>
 <script>
-let state=null, month=new Date().toISOString().slice(0,7), tab='dash', editingId=null, modalRoomId=null;
+function pad2(n){ return String(n).padStart(2,'0'); }
+function localYMD(d){ d=d||new Date(); return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate()); }
+let state=null, month=localYMD().slice(0,7), tab='dash', editingId=null, modalRoomId=null;
 
 function typeCap(type){ return type==='single'?1:type==='double'?2:3; }
 
@@ -386,6 +390,19 @@ function installHTML(){
   return `<div class="section"><h3 style="margin-top:0">Install on this phone</h3>${body}</div>`;
 }
 
+// Keep "this month" current: when a new day or month starts while the app is
+// open (or it's reopened later), refresh so rent shows due again.
+let lastToday=localYMD();
+function checkDateChange(){
+  const today=localYMD();
+  if(today===lastToday) return;
+  if(month===lastToday.slice(0,7)) month=today.slice(0,7);
+  lastToday=today;
+  render(); if(modalRoomId) renderModal();
+}
+setInterval(checkDateChange, 60000);
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') checkDateChange(); });
+
 function initApp(){
   state = loadLocal() || normalizeState(defaultState());
   resetBaseline();
@@ -408,37 +425,54 @@ function initApp(){
 
 function occupantsOf(roomId, excludeId){ return state.tenants.filter(t=>t.roomId===roomId && t.id!==excludeId); }
 function vacantCount(room, excludeId){ return room.capacity - occupantsOf(room.id, excludeId).length; }
-function isPaid(t){ return !!t.payments[month]; }
+// ---- Monthly rent ----
+// Each tenant owes one rent per month, due on the same day of the month as
+// their rent start date (by default their join date). A payment is recorded
+// under the month it's due in, so a new month automatically shows rent due
+// again. Older unpaid months are not added up.
+const MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function fmtDay(ymd){ return ymd ? Number(ymd.slice(8,10))+' '+MONTHS[Number(ymd.slice(5,7))-1] : ''; }
+function rentStartOf(t){ return t.rentStart || t.joinDate || ''; }
+function dueDateFor(t, m){
+  const start=rentStartOf(t);
+  const day=start ? Number(start.slice(8,10)) : 1;
+  const [y,mo]=m.split('-').map(Number);
+  const last=new Date(y,mo,0).getDate();
+  return m+'-'+pad2(Math.min(day,last));
+}
+// paid | due (due date reached) | upcoming (later this month) | notyet (rent starts later) | left (vacated)
+function rentStatus(t, m){
+  m=m||month;
+  const due=dueDateFor(t,m), start=rentStartOf(t);
+  if(start && due<start) return {st:'notyet', due:start};
+  if(t.vacateDate && t.vacateDate<=due) return {st:'left', due};
+  if(t.payments && t.payments[m]) return {st:'paid', due};
+  return {st: due<=localYMD() ? 'due' : 'upcoming', due};
+}
+function owesThisMonth(t){ const st=rentStatus(t).st; return st==='paid'||st==='due'||st==='upcoming'; }
+function isPaid(t){ return rentStatus(t).st==='paid'; }
+function isUnpaid(t){ const st=rentStatus(t).st; return st==='due'||st==='upcoming'; }
+function statusBadge(t){
+  const {st,due}=rentStatus(t);
+  if(st==='paid') return '<span class="badge paid">Paid</span>';
+  if(st==='due') return `<span class="badge unpaid">Due ${fmtDay(due)}</span>`;
+  if(st==='upcoming') return `<span class="badge soon">Due ${fmtDay(due)}</span>`;
+  if(st==='notyet') return `<span class="badge vacant">Starts ${fmtDay(due)}</span>`;
+  return '<span class="badge vacant">Vacated</span>';
+}
+function payButton(t){
+  const st=rentStatus(t).st;
+  if(st==='paid') return `<button class="sm" onclick="togglePaid('${t.id}')">Undo paid</button>`;
+  if(st==='due'||st==='upcoming') return `<button class="sm pay" onclick="togglePaid('${t.id}')">✓ Mark paid</button>`;
+  return '';
+}
 function floorOf(id){ return id.length===3 ? id[0] : id.slice(0,-2); }
-function duesSummary(t, uptoMonth){
-  if(!t.joinDate) return {unpaidMonths:[], total:0};
-  const startMonth = t.joinDate.slice(0,7);
-  let endMonth = uptoMonth;
-  if(t.vacateDate){
-    const vacateMonth = t.vacateDate.slice(0,7);
-    if(vacateMonth < endMonth) endMonth = vacateMonth;
-  }
-  if(startMonth>endMonth) return {unpaidMonths:[], total:0};
-  const unpaidMonths=[];
-  let [y,m]=startMonth.split('-').map(Number);
-  const [ey,em]=endMonth.split('-').map(Number);
-  while(y<ey || (y===ey && m<=em)){
-    const key=y+'-'+String(m).padStart(2,'0');
-    if(!t.payments[key]) unpaidMonths.push(key);
-    m++; if(m>12){ m=1; y++; }
-  }
-  return {unpaidMonths, total:unpaidMonths.length*Number(t.rent||0)};
-}
-function monthStatus(t,m){
-  if(t.vacateDate && t.vacateDate.slice(0,7) < m) return 'left';
-  return isPaid(t) ? 'paid' : 'unpaid';
-}
 
 function dashboardHTML(){
   const occupied = state.tenants.length;
-  const expected = state.tenants.reduce((s,t)=>s+Number(t.rent||0),0);
+  const expected = state.tenants.filter(owesThisMonth).reduce((s,t)=>s+Number(t.rent||0),0);
   const collected = state.tenants.filter(isPaid).reduce((s,t)=>s+Number(t.rent||0),0);
-  const pendingList = state.tenants.filter(t=>!isPaid(t));
+  const pendingList = state.tenants.filter(isUnpaid);
   const pendingAmt = pendingList.reduce((s,t)=>s+Number(t.rent||0),0);
   const advancePending = state.tenants.filter(t=>!t.advancePaid);
   const vacatingList = state.tenants.filter(t=>t.vacateDate).sort((a,b)=>a.vacateDate<b.vacateDate?-1:1);
@@ -450,21 +484,21 @@ function dashboardHTML(){
     <div class="card"><div class="n">${totalBeds}</div><div class="l">Total beds</div></div>
     <div class="card"><div class="n">${occupied}</div><div class="l">Occupied beds</div></div>
     <div class="card"><div class="n">${totalBeds-occupied}</div><div class="l">Vacant beds</div></div>
-    <div class="card"><div class="n">₹${expected.toLocaleString('en-IN')}</div><div class="l">Expected rent (full)</div></div>
+    <div class="card"><div class="n">₹${expected.toLocaleString('en-IN')}</div><div class="l">Rent this month</div></div>
     <div class="card"><div class="n" style="color:var(--good)">₹${collected.toLocaleString('en-IN')}</div><div class="l">Collected (${month})</div></div>
     <div class="card"><div class="n" style="color:var(--bad)">₹${pendingAmt.toLocaleString('en-IN')}</div><div class="l">Pending (${month})</div></div>
     <div class="card"><div class="n">${pendingList.length}</div><div class="l">Tenants pending</div></div>
     <div class="card"><div class="n" style="color:var(--warn)">${advancePending.length}</div><div class="l">Advance pending</div></div>
     <div class="card"><div class="n" style="color:var(--bad)">${vacatingList.length}</div><div class="l">Vacating</div></div>
   </div>
-  <div class="section"><h3 style="margin-top:0">Rent collection — ${month}</h3>
-  <p class="msg" style="margin-top:-6px">Every active tenant's assigned rent for this month, tracked from the month they joined — so nothing from an earlier month gets missed.</p>
-  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Assigned rent</th><th>This month</th><th>Total due (all months)</th><th></th></tr>
-  ${state.tenants.slice().sort((a,b)=>a.roomId.localeCompare(b.roomId,undefined,{numeric:true})).map(t=>{
-    const d=duesSummary(t,month);
-    const st=monthStatus(t,month);
-    return `<tr${d.unpaidMonths.length>1?' class="arrears"':(t.vacateDate?' class="vacating"':'')}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td><span class="badge ${st==='paid'?'paid':st==='left'?'vacant':'unpaid'}">${st==='left'?'vacated':st}</span></td><td>${d.total>0?'₹'+d.total.toLocaleString('en-IN')+(d.unpaidMonths.length>1?' ('+d.unpaidMonths.length+' months)':''):'₹0'}</td><td><button class="sm" onclick="togglePaid('${t.id}')">Toggle</button></td></tr>`;
-  }).join('') || '<tr><td colspan=7 class="vacant">No tenants yet</td></tr>'}
+  <div class="section"><h3 style="margin-top:0">Rent for ${MONTHS[Number(month.slice(5,7))-1]} ${month.slice(0,4)}</h3>
+  <p class="msg" style="margin-top:-6px">Each tenant's rent is due once a month, on the same date as their rent start date. Tap <b>Mark paid</b> when they pay. Next month it shows as due again.</p>
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Rent</th><th>This month</th><th></th></tr>
+  ${state.tenants.slice().sort((a,b)=>{
+    const order={due:0,upcoming:1,paid:2,notyet:3,left:4};
+    const sa=rentStatus(a), sb=rentStatus(b);
+    return (order[sa.st]-order[sb.st]) || sa.due.localeCompare(sb.due) || a.roomId.localeCompare(b.roomId,undefined,{numeric:true});
+  }).map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>${payButton(t)}</td></tr>`).join('') || '<tr><td colspan=6 class="vacant">No tenants yet</td></tr>'}
   </table></div></div>
   <div class="section"><h3 style="margin-top:0">Pending advance</h3>
   <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Advance due</th><th></th></tr>
@@ -481,7 +515,7 @@ function roomsHTML(){
     const rs=sortedRooms().filter(r=>floorOf(r.id)===f);
     return `<div class="section"><h3 style="margin-top:0">Floor ${f} (${rs.length} rooms)</h3><div class="roomgrid">${rs.map(r=>{
       const occ=occupantsOf(r.id); const full=occ.length>=r.capacity;
-      return `<div class="room ${full?'full':occ.length?'open':'empty'}" onclick="openRoomModal('${r.id}')"><div class="rt">${r.id} · ${r.type}</div><div>${occ.length}/${r.capacity} occupied</div>${occ.map(t=>`<div${t.vacateDate?' style="color:var(--bad)"':''}>• ${esc(t.name)} ${isPaid(t)?'<span class="badge paid">paid</span>':'<span class="badge unpaid">due</span>'}${t.vacateDate?' (vacating '+esc(t.vacateDate)+')':''}</div>`).join('')||'<div class="vacant">Vacant</div>'}</div>`;
+      return `<div class="room ${full?'full':occ.length?'open':'empty'}" onclick="openRoomModal('${r.id}')"><div class="rt">${r.id} · ${r.type}</div><div>${occ.length}/${r.capacity} occupied</div>${occ.map(t=>`<div${t.vacateDate?' style="color:var(--bad)"':''}>• ${esc(t.name)} ${statusBadge(t)}${t.vacateDate?' (vacating '+esc(t.vacateDate)+')':''}</div>`).join('')||'<div class="vacant">Vacant</div>'}</div>`;
     }).join('')}</div></div>`;
   }).join('');
 }
@@ -500,15 +534,16 @@ function tenantsHTML(){
   <div class="grid3">
     <div class="field"><label>Name</label><input id="tName" value="${editing?esc(editing.name):''}"></div>
     <div class="field"><label>Phone</label><input id="tPhone" value="${editing?esc(editing.phone):''}"></div>
-    <div class="field"><label>Join date</label><input type="date" id="tJoin" value="${editing?editing.joinDate:''}"></div>
+    <div class="field"><label>Join date</label><input type="date" id="tJoin" value="${editing?esc(editing.joinDate||''):''}" onchange="syncRentStart('tJoin','tRentStart')"></div>
+    <div class="field"><label>Rent due monthly from</label><input type="date" id="tRentStart" value="${editing?esc(rentStartOf(editing)):''}" data-auto="${editing&&editing.rentStart&&editing.rentStart!==editing.joinDate?'':'1'}" oninput="this.dataset.auto=''"></div>
     <div class="field"><label>Room</label><select id="tRoom">${roomOptionsHTML(editingId)||'<option value="">No vacant beds</option>'}</select></div>
     <div class="field"><label>Monthly rent (₹)</label><input type="number" id="tRent" value="${editing?editing.rent:''}"></div>
     <div class="field"><label>Advance paid (₹)</label><input type="number" id="tAdvance" value="${editing?editing.advanceAmount:''}"></div>
     <div class="field" style="align-self:end"><button class="btn" onclick="saveTenant()">${editing?'Save changes':'Add tenant'}</button> ${editing?'<button class="sm" onclick="cancelEdit()">Cancel</button>':''}</div>
   </div></div>
   <div class="section"><h3 style="margin-top:0">All tenants — ${month} status</h3>
-  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Joined</th><th>Rent</th><th>Status</th><th>Advance</th><th>Vacating on</th><th></th></tr>
-  ${state.tenants.map(t=>{const st=monthStatus(t,month);return `<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.joinDate)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td><span class="badge ${st==='paid'?'paid':st==='left'?'vacant':'unpaid'}">${st==='left'?'vacated':st}</span></td><td>₹${Number(t.advanceAmount||0).toLocaleString('en-IN')} <span class="badge ${t.advancePaid?'paid':'unpaid'}">${t.advancePaid?'received':'due'}</span></td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:140px"></td><td><button class="sm" onclick="togglePaid('${t.id}')">Toggle rent</button><button class="sm" onclick="toggleAdvance('${t.id}')">Toggle advance</button><button class="sm" onclick="startEdit('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`;}).join('') || '<tr><td colspan=9 class="vacant">No tenants yet</td></tr>'}
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Joined</th><th>Rent due on</th><th>Rent</th><th>This month</th><th>Advance</th><th>Vacating on</th><th></th></tr>
+  ${state.tenants.map(t=>{return `<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.joinDate)}</td><td>${rentStartOf(t)?Number(rentStartOf(t).slice(8,10))+' of every month':'1st of every month'}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>₹${Number(t.advanceAmount||0).toLocaleString('en-IN')} <span class="badge ${t.advancePaid?'paid':'unpaid'}">${t.advancePaid?'received':'due'}</span></td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:140px"></td><td>${payButton(t)}<button class="sm" onclick="toggleAdvance('${t.id}')">${t.advancePaid?'Undo advance':'Advance received'}</button><button class="sm" onclick="startEdit('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`;}).join('') || '<tr><td colspan=10 class="vacant">No tenants yet</td></tr>'}
   </table></div></div>`;
 }
 function searchHTML(){
@@ -613,8 +648,12 @@ function removeTenant(id){
 }
 function startEdit(id){ editingId=id; render(); }
 function cancelEdit(){ editingId=null; render(); }
-function createTenant({name,phone,joinDate,roomId,rent,advanceAmount}){
-  state.tenants.push({id:'t'+Date.now()+Math.random().toString(36).slice(2,7),name,phone,joinDate,roomId,rent,advanceAmount:Number(advanceAmount||0),advancePaid:Number(advanceAmount||0)>0,vacateDate:'',payments:{}});
+function syncRentStart(joinId, startId){
+  const j=document.getElementById(joinId), r=document.getElementById(startId);
+  if(j && r && (r.dataset.auto==='1' || !r.value)){ r.value=j.value; r.dataset.auto='1'; }
+}
+function createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount}){
+  state.tenants.push({id:'t'+Date.now()+Math.random().toString(36).slice(2,7),name,phone,joinDate,rentStart:rentStart||joinDate||'',roomId,rent,advanceAmount:Number(advanceAmount||0),advancePaid:Number(advanceAmount||0)>0,vacateDate:'',payments:{}});
 }
 function toggleAdvance(id){
   const t=state.tenants.find(x=>x.id===id); if(!t) return;
@@ -630,16 +669,17 @@ function saveTenant(){
   const name=document.getElementById('tName').value.trim();
   const phone=document.getElementById('tPhone').value.trim();
   const joinDate=document.getElementById('tJoin').value;
+  const rentStart=document.getElementById('tRentStart').value||joinDate;
   const roomId=document.getElementById('tRoom').value;
   const rent=Number(document.getElementById('tRent').value||0);
   const advanceAmount=Number(document.getElementById('tAdvance').value||0);
   if(!name||!roomId||!rent){alert('Please fill name, room and rent');return;}
   if(editingId){
     const t=state.tenants.find(x=>x.id===editingId);
-    if(t){ Object.assign(t,{name,phone,joinDate,roomId,rent,advanceAmount}); }
+    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount}); }
     editingId=null;
   } else {
-    createTenant({name,phone,joinDate,roomId,rent,advanceAmount});
+    createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount});
   }
   save(); render();
 }
@@ -651,11 +691,12 @@ function roomModalHTML(id){
   return `<div class="modal-head"><h3>Room ${r.id} · ${r.type}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
   <p class="msg" style="margin-top:-6px">${occ.length}/${r.capacity} occupied${free>0?` · ${free} bed${free>1?'s':''} free`:''}</p>
   ${occ.length?`<div class="wrap"><table><tr><th>Name</th><th>Phone</th><th>Rent</th><th>Advance</th><th>Vacating</th><th></th></tr>
-  ${occ.map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')} <span class="badge ${isPaid(t)?'paid':'unpaid'}">${isPaid(t)?'paid':'unpaid'}</span></td><td><span class="badge ${t.advancePaid?'paid':'unpaid'}">${t.advancePaid?'received':'due'}</span></td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:130px"></td><td><button class="sm" onclick="togglePaid('${t.id}')">Rent</button><button class="sm" onclick="editFromModal('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`).join('')}
+  ${occ.map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')} ${statusBadge(t)}</td><td><span class="badge ${t.advancePaid?'paid':'unpaid'}">${t.advancePaid?'received':'due'}</span></td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:130px"></td><td>${payButton(t)}<button class="sm" onclick="editFromModal('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`).join('')}
   </table></div>`:''}
   ${free>0?`<div class="field" style="margin-top:10px"><label>Name</label><input id="mName"></div>
   <div class="field"><label>Phone</label><input id="mPhone"></div>
-  <div class="field"><label>Join date</label><input type="date" id="mJoin"></div>
+  <div class="field"><label>Join date</label><input type="date" id="mJoin" onchange="syncRentStart('mJoin','mRentStart')"></div>
+  <div class="field"><label>Rent due monthly from</label><input type="date" id="mRentStart" data-auto="1" oninput="this.dataset.auto=''"></div>
   <div class="field"><label>Monthly rent (₹)</label><input type="number" id="mRent"></div>
   <div class="field"><label>Advance paid (₹)</label><input type="number" id="mAdvance"></div>
   <button class="btn" onclick="addTenantToRoom('${r.id}')">Add tenant to ${r.id}</button>`
@@ -674,10 +715,11 @@ function addTenantToRoom(roomId){
   const name=document.getElementById('mName').value.trim();
   const phone=document.getElementById('mPhone').value.trim();
   const joinDate=document.getElementById('mJoin').value;
+  const rentStart=document.getElementById('mRentStart').value||joinDate;
   const rent=Number(document.getElementById('mRent').value||0);
   const advanceAmount=Number(document.getElementById('mAdvance').value||0);
   if(!name||!rent){alert('Please fill name and rent');return;}
-  createTenant({name,phone,joinDate,roomId,rent,advanceAmount});
+  createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount});
   save(); render(); renderModal();
 }
 function changeRoomType(id,type){
@@ -737,8 +779,8 @@ function renderSearchResults(rooms, tenants, emptyMsg){
     </table></div>`;
   }
   if(tenants.length){
-    html+=`<div class="wrap" style="margin-top:${rooms.length?'12px':'0'}"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Rent</th><th>Status</th></tr>
-    ${tenants.map(t=>{const st=monthStatus(t,month);return `<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td><span class="badge ${st==='paid'?'paid':st==='left'?'vacant':'unpaid'}">${st==='left'?'vacated':st}</span></td></tr>`;}).join('')}
+    html+=`<div class="wrap" style="margin-top:${rooms.length?'12px':'0'}"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Rent</th><th>This month</th><th></th></tr>
+    ${tenants.map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>${payButton(t)}</td></tr>`).join('')}
     </table></div>`;
   }
   out.innerHTML=html;
@@ -756,7 +798,7 @@ function quickFilter(kind){
     const rooms=state.rooms.filter(r=>vacantCount(r)>0);
     renderSearchResults(rooms, [], 'No vacant beds right now.');
   } else if(kind==='unpaid'){
-    const tenants=state.tenants.filter(t=>monthStatus(t,month)==='unpaid');
+    const tenants=state.tenants.filter(isUnpaid);
     renderSearchResults([], tenants, 'Everyone has paid this month 🎉');
   } else if(kind==='advance'){
     const tenants=state.tenants.filter(t=>!t.advancePaid);
