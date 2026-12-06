@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#2563eb">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>PG Manager</title>
+<style>
+:root{
+  --bg:#f4f5f7;--surface:#ffffff;--text:#1a1d23;--muted:#6b7280;--border:#e3e5e9;
+  --accent:#2563eb;--accent-text:#fff;--good:#16a34a;--bad:#dc2626;--warn:#d97706;
+  color-scheme:light;
+  box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){--bg:#15171c;--surface:#1e2127;--text:#e8e9ec;--muted:#9aa0ab;--border:#30333b;--accent:#5b8def;--accent-text:#0b0d10;color-scheme:dark;}
+}
+:root[data-theme="dark"]{--bg:#15171c;--surface:#1e2127;--text:#e8e9ec;--muted:#9aa0ab;--border:#30333b;--accent:#5b8def;--accent-text:#0b0d10;color-scheme:dark;}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,Segoe UI,Roboto,sans-serif;height:100%;}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--surface);z-index:10;}
+header{position:sticky;top:0;padding:14px 18px;padding-top:calc(14px + env(safe-area-inset-top,0px));background:var(--surface);z-index:9;display:flex;align-items:center;gap:8px;}
+h1{font-size:16px;margin:0;font-weight:700;letter-spacing:-.01em}
+.localbadge{margin-left:auto;font-size:9.5px;color:var(--muted);display:flex;align-items:center;gap:5px}
+.localbadge::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--muted)}
+.localbadge.online::before{background:var(--good)}
+.localbadge.syncing::before{background:var(--warn)}
+.localbadge.offline::before{background:var(--bad)}
+#tabs{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--surface);border-top:1px solid var(--border);padding-bottom:env(safe-area-inset-bottom,0px);z-index:9;}
+#tabs button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;background:none;border:none;color:var(--muted);padding:9px 2px 8px;font-size:10.5px;cursor:pointer;font-family:inherit}
+#tabs button .ic{font-size:19px;line-height:1}
+#tabs button.active{color:var(--accent)}
+main{max-width:980px;margin:0 auto;padding:12px 12px calc(84px + env(safe-area-inset-bottom,0px));}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;margin-bottom:14px}
+.card{background:var(--surface);border-radius:14px;padding:13px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.card .n{font-size:19px;font-weight:700}
+.card .l{font-size:11.5px;color:var(--muted);margin-top:1px}
+.section{background:var(--surface);border-radius:14px;padding:16px;margin-bottom:12px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.section h3{font-size:14.5px;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--border)}
+th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.02em}
+.wrap{overflow-x:auto}
+.badge{padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600}
+.paid{background:rgba(22,163,74,.15);color:var(--good)}
+.unpaid{background:rgba(220,38,38,.15);color:var(--bad)}
+.vacant{color:var(--muted)}
+input,select{background:var(--bg);border:1px solid var(--border);color:var(--text);padding:7px 9px;border-radius:7px;font-size:13px;width:100%}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+label{font-size:12px;color:var(--muted);display:block;margin-bottom:3px}
+.field{margin-bottom:8px}
+button.btn{background:var(--accent);color:var(--accent-text);border:none;padding:10px 16px;border-radius:10px;font-size:13px;cursor:pointer;font-weight:600}
+button.sm{padding:5px 10px;font-size:11.5px;border-radius:8px;border:none;background:var(--bg);color:var(--text);cursor:pointer;margin-right:4px;font-weight:500}
+button.danger{color:var(--bad)}
+.roomgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px}
+.room{background:var(--bg);border-radius:12px;padding:10px;font-size:11.5px}
+.room .rt{font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:5px}
+.room .rt::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--muted);flex-shrink:0}
+.room.full .rt::before{background:var(--good)}
+.room.open .rt::before{background:var(--warn)}
+.empty{opacity:.6}
+#searchOut{white-space:pre-wrap;font-size:13px;line-height:1.6;min-height:40px}
+.msg{font-size:12px;color:var(--muted);margin-top:6px}
+.hide{display:none}
+#app{opacity:0;transform:translateY(6px)}
+#app.fade-in{animation:fadeIn .22s ease forwards}
+@keyframes fadeIn{to{opacity:1;transform:translateY(0)}}
+.room{cursor:pointer;transition:transform .15s ease,box-shadow .15s ease}
+.room:hover{transform:translateY(-2px);box-shadow:0 6px 16px rgba(0,0,0,.1)}
+.room:active{transform:translateY(0)}
+nav button,button.btn,button.sm{transition:background-color .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
+button.btn:active,button.sm:active{transform:scale(.96)}
+tbody tr{transition:background-color .12s ease}
+tbody tr:hover{background:rgba(127,127,127,.07)}
+tr.vacating td{color:var(--bad)}
+tr.arrears td{color:var(--bad);font-weight:600}
+#modalOverlay{position:fixed;inset:0;background:rgba(0,0,0,.42);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50;opacity:0;pointer-events:none;transition:opacity .18s ease}
+#modalOverlay.show{opacity:1;pointer-events:auto}
+.dialog{background:var(--surface);border-radius:12px;max-width:460px;width:100%;max-height:85vh;overflow-y:auto;padding:18px;transform:translateY(10px) scale(.98);opacity:0;transition:transform .2s ease,opacity .2s ease}
+#modalOverlay.show .dialog{transform:translateY(0) scale(1);opacity:1}
+.modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.modal-head h3{margin:0}
+.modal-close{background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:var(--muted);padding:2px 6px;border-radius:6px;transition:background-color .15s ease}
+.modal-close:hover{background:rgba(127,127,127,.15)}
+.chiprow{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.chip{padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;cursor:pointer}
+</style>
+</head>
+<body>
+<header>
+  <h1>PG Manager</h1>
+  <span id="syncBadge" class="localbadge">On this device</span>
+</header>
+<main>
+<div id="loading" class="msg">Loading...</div>
+<div id="app" class="hide"></div>
+</main>
+<nav id="tabs">
+  <button data-t="dash" class="active"><span class="ic">🏠</span>Dashboard</button>
+  <button data-t="rooms"><span class="ic">🛏️</span>Rooms</button>
+  <button data-t="tenants"><span class="ic">👥</span>Tenants</button>
+  <button data-t="search"><span class="ic">🔍</span>Search</button>
+  <button data-t="settings"><span class="ic">⚙️</span>Settings</button>
+</nav>
+<div id="modalOverlay"><div id="modalDialog" class="dialog"></div></div>
+<script>
+let state=null, month=new Date().toISOString().slice(0,7), tab='dash', editingId=null, modalRoomId=null;
+
+function typeCap(type){ return type==='single'?1:type==='double'?2:3; }
+
+function defaultState(){
+  const twoIds=[101,102,103,105,108,109,110,201,202,203,205,208,209,301,302,303,305,308,309,310,401,408,409,410,501,502,503,505,508,509,510,601,605,703,705,707];
+  const singleIds=[704,606,506,406,405,306,206,106];
+  const rooms=[];
+  for(let f=1;f<=6;f++){
+    for(let n=1;n<=11;n++){
+      const id=f*100+n;
+      let type='triple';
+      if(twoIds.includes(id)) type='double'; else if(singleIds.includes(id)) type='single';
+      rooms.push({id:String(id),type,capacity:typeCap(type)});
+    }
+  }
+  for(let n=1;n<=7;n++){
+    const id=700+n;
+    let type='triple';
+    if(twoIds.includes(id)) type='double'; else if(singleIds.includes(id)) type='single';
+    rooms.push({id:String(id),type,capacity:typeCap(type)});
+  }
+  return {rooms, tenants:[]};
+}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function telLink(phone){
+  if(!phone) return '<span class="vacant">—</span>';
+  const digits = String(phone).replace(/[^0-9+]/g,'');
+  if(!digits) return esc(phone);
+  return `<a href="tel:${esc(digits)}" style="color:var(--accent);text-decoration:none;font-weight:600">${esc(phone)}</a>`;
+}
+function sortedRooms(){ return state.rooms.slice().sort((a,b)=>Number(a.id)-Number(b.id)); }
+
+const LOCAL_KEY='pgManagerState_v1';
+const FB_CONFIG_KEY='pgFirebaseConfig', FB_CODE_KEY='pgAccessCode', FB_UNSYNCED_KEY='pgUnsynced';
+function loadLocal(){
+  try{ const raw=localStorage.getItem(LOCAL_KEY); return raw?JSON.parse(raw):null; }catch(e){ return null; }
+}
+function saveLocal(){
+  try{ localStorage.setItem(LOCAL_KEY, JSON.stringify(state)); }catch(e){ alert('Could not save — your browser storage may be full or in private mode.'); }
+}
+function save(){
+  state.updatedAt = Date.now();
+  saveLocal();
+  pushCloud();
+}
+
+// ---- Cloud sync (optional, via your own free Firebase project) ----
+let fsDoc=null, fsGetDoc=null, fsSetDoc=null, fsOnSnapshot=null, cloudConfigured=false;
+function isCloudConfigured(){ return !!(localStorage.getItem(FB_CONFIG_KEY) && localStorage.getItem(FB_CODE_KEY)); }
+function setSyncBadge(mode){
+  const b=document.getElementById('syncBadge'); if(!b) return;
+  b.classList.remove('online','syncing','offline');
+  if(!cloudConfigured){ b.textContent='On this device'; return; }
+  if(mode==='online'){ b.classList.add('online'); b.textContent='Synced'; }
+  else if(mode==='syncing'){ b.classList.add('syncing'); b.textContent='Syncing…'; }
+  else { b.classList.add('offline'); b.textContent='Offline'; }
+}
+function genAccessCode(){
+  const bytes=new Uint8Array(15); crypto.getRandomValues(bytes);
+  return Array.from(bytes,b=>b.toString(36).padStart(2,'0')).join('').slice(0,20);
+}
+async function connectFirebase(){
+  cloudConfigured = isCloudConfigured();
+  if(!cloudConfigured){ setSyncBadge('offline'); return; }
+  setSyncBadge(navigator.onLine?'syncing':'offline');
+  try{
+    const cfg = JSON.parse(localStorage.getItem(FB_CONFIG_KEY));
+    const code = localStorage.getItem(FB_CODE_KEY);
+    const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js');
+    const { getFirestore, doc, getDoc, setDoc, onSnapshot } = await import('https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js');
+    const app = initializeApp(cfg);
+    const dbInst = getFirestore(app);
+    fsDoc = doc(dbInst, 'pgmanager', code);
+    fsGetDoc = getDoc; fsSetDoc = setDoc; fsOnSnapshot = onSnapshot;
+    const snap = await fsGetDoc(fsDoc);
+    const cloud = snap.exists() ? snap.data() : null;
+    if(cloud && (!state.updatedAt || (cloud.updatedAt||0) > state.updatedAt)){
+      state = cloud; saveLocal(); render(); if(modalRoomId) renderModal();
+    } else {
+      await fsSetDoc(fsDoc, state);
+    }
+    localStorage.removeItem(FB_UNSYNCED_KEY);
+    setSyncBadge('online');
+    fsOnSnapshot(fsDoc, snap=>{
+      if(!snap.exists()) return;
+      const incoming = snap.data();
+      if((incoming.updatedAt||0) > (state.updatedAt||0)){
+        state = incoming; saveLocal(); render(); if(modalRoomId) renderModal();
+      }
+    });
+  }catch(e){
+    localStorage.setItem(FB_UNSYNCED_KEY,'1');
+    setSyncBadge('offline');
+  }
+}
+async function pushCloud(){
+  if(!cloudConfigured) return;
+  if(!fsDoc || !navigator.onLine){ localStorage.setItem(FB_UNSYNCED_KEY,'1'); setSyncBadge('offline'); return; }
+  setSyncBadge('syncing');
+  try{
+    await fsSetDoc(fsDoc, state);
+    localStorage.removeItem(FB_UNSYNCED_KEY);
+    setSyncBadge('online');
+  }catch(e){
+    localStorage.setItem(FB_UNSYNCED_KEY,'1');
+    setSyncBadge('offline');
+  }
+}
+window.addEventListener('online', ()=>{ if(cloudConfigured && localStorage.getItem(FB_UNSYNCED_KEY)) pushCloud(); else if(cloudConfigured) setSyncBadge('online'); });
+window.addEventListener('offline', ()=>{ if(cloudConfigured) setSyncBadge('offline'); });
+function saveCloudSetup(configText, code){
+  try{
+    const cfg = JSON.parse(configText);
+    if(!cfg.apiKey || !cfg.projectId) throw new Error('bad config');
+    localStorage.setItem(FB_CONFIG_KEY, JSON.stringify(cfg));
+    localStorage.setItem(FB_CODE_KEY, code);
+  }catch(e){ alert('That doesn\'t look like a valid Firebase config — paste the whole object exactly as Firebase gave it to you.'); return false; }
+  render();
+  connectFirebase();
+  return true;
+}
+function disconnectCloud(){
+  if(!confirm('Stop syncing this device to the cloud? Your data here stays, but it will no longer update other devices or receive their changes.')) return;
+  localStorage.removeItem(FB_CONFIG_KEY); localStorage.removeItem(FB_CODE_KEY); localStorage.removeItem(FB_UNSYNCED_KEY);
+  fsDoc=null; cloudConfigured=false; setSyncBadge('offline'); render();
+}
+
+function initApp(){
+  state = loadLocal() || defaultState();
+  document.getElementById('loading').classList.add('hide');
+  document.getElementById('app').classList.remove('hide');
+  render();
+  cloudConfigured = isCloudConfigured();
+  setSyncBadge(cloudConfigured ? (navigator.onLine?'syncing':'offline') : null);
+  if(cloudConfigured) connectFirebase();
+  if('serviceWorker' in navigator){
+    navigator.serviceWorker.register('service-worker.js').catch(()=>{});
+  }
+}
+
+function occupantsOf(roomId, excludeId){ return state.tenants.filter(t=>t.roomId===roomId && t.id!==excludeId); }
+function vacantCount(room, excludeId){ return room.capacity - occupantsOf(room.id, excludeId).length; }
+function isPaid(t){ return !!t.payments[month]; }
+function floorOf(id){ return id.length===3 ? id[0] : id.slice(0,-2); }
+function duesSummary(t, uptoMonth){
+  if(!t.joinDate) return {unpaidMonths:[], total:0};
+  const startMonth = t.joinDate.slice(0,7);
+  let endMonth = uptoMonth;
+  if(t.vacateDate){
+    const vacateMonth = t.vacateDate.slice(0,7);
+    if(vacateMonth < endMonth) endMonth = vacateMonth;
+  }
+  if(startMonth>endMonth) return {unpaidMonths:[], total:0};
+  const unpaidMonths=[];
+  let [y,m]=startMonth.split('-').map(Number);
+  const [ey,em]=endMonth.split('-').map(Number);
+  while(y<ey || (y===ey && m<=em)){
+    const key=y+'-'+String(m).padStart(2,'0');
+    if(!t.payments[key]) unpaidMonths.push(key);
+    m++; if(m>12){ m=1; y++; }
+  }
+  return {unpaidMonths, total:unpaidMonths.length*Number(t.rent||0)};
+}
+function monthStatus(t,m){
+  if(t.vacateDate && t.vacateDate.slice(0,7) < m) return 'left';
+  return isPaid(t) ? 'paid' : 'unpaid';
+}
+
+function dashboardHTML(){
+  const occupied = state.tenants.length;
+  const expected = state.tenants.reduce((s,t)=>s+Number(t.rent||0),0);
+  const collected = state.tenants.filter(isPaid).reduce((s,t)=>s+Number(t.rent||0),0);
+  const pendingList = state.tenants.filter(t=>!isPaid(t));
+  const pendingAmt = pendingList.reduce((s,t)=>s+Number(t.rent||0),0);
+  const advancePending = state.tenants.filter(t=>!t.advancePaid);
+  const vacatingList = state.tenants.filter(t=>t.vacateDate).sort((a,b)=>a.vacateDate<b.vacateDate?-1:1);
+  const totalBeds = state.rooms.reduce((s,r)=>s+r.capacity,0);
+  return `
+  <div class="field" style="max-width:200px"><label>Month</label><input type="month" id="monthPick" value="${month}"></div>
+  <div class="cards">
+    <div class="card"><div class="n">${state.rooms.length}</div><div class="l">Total rooms</div></div>
+    <div class="card"><div class="n">${totalBeds}</div><div class="l">Total beds</div></div>
+    <div class="card"><div class="n">${occupied}</div><div class="l">Occupied beds</div></div>
+    <div class="card"><div class="n">${totalBeds-occupied}</div><div class="l">Vacant beds</div></div>
+    <div class="card"><div class="n">₹${expected.toLocaleString('en-IN')}</div><div class="l">Expected rent (full)</div></div>
+    <div class="card"><div class="n" style="color:var(--good)">₹${collected.toLocaleString('en-IN')}</div><div class="l">Collected (${month})</div></div>
+    <div class="card"><div class="n" style="color:var(--bad)">₹${pendingAmt.toLocaleString('en-IN')}</div><div class="l">Pending (${month})</div></div>
+    <div class="card"><div class="n">${pendingList.length}</div><div class="l">Tenants pending</div></div>
+    <div class="card"><div class="n" style="color:var(--warn)">${advancePending.length}</div><div class="l">Advance pending</div></div>
+    <div class="card"><div class="n" style="color:var(--bad)">${vacatingList.length}</div><div class="l">Vacating</div></div>
+  </div>
+  <div class="section"><h3 style="margin-top:0">Rent collection — ${month}</h3>
+  <p class="msg" style="margin-top:-6px">Every active tenant's assigned rent for this month, tracked from the month they joined — so nothing from an earlier month gets missed.</p>
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Assigned rent</th><th>This month</th><th>Total due (all months)</th><th></th></tr>
+  ${state.tenants.slice().sort((a,b)=>a.roomId.localeCompare(b.roomId,undefined,{numeric:true})).map(t=>{
+    const d=duesSummary(t,month);
+    const st=monthStatus(t,month);
+    return `<tr${d.unpaidMonths.length>1?' class="arrears"':(t.vacateDate?' class="vacating"':'')}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td><span class="badge ${st==='paid'?'paid':st==='left'?'vacant':'unpaid'}">${st==='left'?'vacated':st}</span></td><td>${d.total>0?'₹'+d.total.toLocaleString('en-IN')+(d.unpaidMonths.length>1?' ('+d.unpaidMonths.length+' months)':''):'₹0'}</td><td><button class="sm" onclick="togglePaid('${t.id}')">Toggle</button></td></tr>`;
+  }).join('') || '<tr><td colspan=7 class="vacant">No tenants yet</td></tr>'}
+  </table></div></div>
+  <div class="section"><h3 style="margin-top:0">Pending advance</h3>
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Advance due</th><th></th></tr>
+  ${advancePending.map(t=>`<tr><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.advanceAmount||0).toLocaleString('en-IN')}</td><td><button class="sm" onclick="toggleAdvance('${t.id}')">Mark received</button></td></tr>`).join('') || '<tr><td colspan=5 class="vacant">No advance pending 🎉</td></tr>'}
+  </table></div></div>
+  <div class="section"><h3 style="margin-top:0">Vacating soon</h3>
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Vacating on</th></tr>
+  ${vacatingList.map(t=>`<tr class="vacating"><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.vacateDate)}</td></tr>`).join('') || '<tr><td colspan=4 class="vacant">No one has given notice</td></tr>'}
+  </table></div></div>`;
+}
+function roomsHTML(){
+  const floors=[...new Set(state.rooms.map(r=>floorOf(r.id)))].sort((a,b)=>Number(a)-Number(b));
+  return floors.map(f=>{
+    const rs=sortedRooms().filter(r=>floorOf(r.id)===f);
+    return `<div class="section"><h3 style="margin-top:0">Floor ${f} (${rs.length} rooms)</h3><div class="roomgrid">${rs.map(r=>{
+      const occ=occupantsOf(r.id); const full=occ.length>=r.capacity;
+      return `<div class="room ${full?'full':occ.length?'open':'empty'}" onclick="openRoomModal('${r.id}')"><div class="rt">${r.id} · ${r.type}</div><div>${occ.length}/${r.capacity} occupied</div>${occ.map(t=>`<div${t.vacateDate?' style="color:var(--bad)"':''}>• ${esc(t.name)} ${isPaid(t)?'<span class="badge paid">paid</span>':'<span class="badge unpaid">due</span>'}${t.vacateDate?' (vacating '+esc(t.vacateDate)+')':''}</div>`).join('')||'<div class="vacant">Vacant</div>'}</div>`;
+    }).join('')}</div></div>`;
+  }).join('');
+}
+function roomOptionsHTML(excludeTenantId){
+  const current = excludeTenantId ? state.tenants.find(t=>t.id===excludeTenantId) : null;
+  return sortedRooms().map(r=>{
+    const free=vacantCount(r, excludeTenantId);
+    if(free<=0) return '';
+    const sel = current && current.roomId===r.id ? 'selected' : '';
+    return `<option value="${r.id}" ${sel}>${r.id} (${r.type}, ${free} free)</option>`;
+  }).join('');
+}
+function tenantsHTML(){
+  const editing = editingId ? state.tenants.find(t=>t.id===editingId) : null;
+  return `<div class="section"><h3 style="margin-top:0">${editing?'Edit tenant':'Add tenant'}</h3>
+  <div class="grid3">
+    <div class="field"><label>Name</label><input id="tName" value="${editing?esc(editing.name):''}"></div>
+    <div class="field"><label>Phone</label><input id="tPhone" value="${editing?esc(editing.phone):''}"></div>
+    <div class="field"><label>Join date</label><input type="date" id="tJoin" value="${editing?editing.joinDate:''}"></div>
+    <div class="field"><label>Room</label><select id="tRoom">${roomOptionsHTML(editingId)||'<option value="">No vacant beds</option>'}</select></div>
+    <div class="field"><label>Monthly rent (₹)</label><input type="number" id="tRent" value="${editing?editing.rent:''}"></div>
+    <div class="field"><label>Advance paid (₹)</label><input type="number" id="tAdvance" value="${editing?editing.advanceAmount:''}"></div>
+    <div class="field" style="align-self:end"><button class="btn" onclick="saveTenant()">${editing?'Save changes':'Add tenant'}</button> ${editing?'<button class="sm" onclick="cancelEdit()">Cancel</button>':''}</div>
+  </div></div>
+  <div class="section"><h3 style="margin-top:0">All tenants — ${month} status</h3>
+  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Joined</th><th>Rent</th><th>Status</th><th>Advance</th><th>Vacating on</th><th></th></tr>
+  ${state.tenants.map(t=>{const st=monthStatus(t,month);return `<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.joinDate)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td><span class="badge ${st==='paid'?'paid':st==='left'?'vacant':'unpaid'}">${st==='left'?'vacated':st}</span></td><td>₹${Number(t.advanceAmount||0).toLocaleString('en-IN')} <span class="badge ${t.advancePaid?'paid':'unpaid'}">${t.advancePaid?'received':'due'}</span></td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:140px"></td><td><button class="sm" onclick="togglePaid('${t.id}')">Toggle rent</button><button class="sm" onclick="toggleAdvance('${t.id}')">Toggle advance</button><button class="sm" onclick="startEdit('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`;}).join('') || '<tr><td colspan=9 class="vacant">No tenants yet</td></tr>'}
+  </table></div></div>`;
+}
+function searchHTML(){
+  return `<div class="section">
+  <p style="margin-top:0;color:var(--muted);font-size:13px">Search by tenant name, phone number, or room number — or tap a quick filter.</p>
+  <div class="field"><input id="searchQ" placeholder="e.g. 305, Ramesh, 98765..." oninput="runSearch()"></div>
+  <div class="chiprow">
+    <button class="chip" onclick="quickFilter('vacant')">Vacant rooms</button>
+    <button class="chip" onclick="quickFilter('unpaid')">Unpaid this month</button>
+    <button class="chip" onclick="quickFilter('advance')">Advance pending</button>
+    <button class="chip" onclick="quickFilter('vacating')">Vacating soon</button>
+  </div>
+  <div id="searchOut"></div></div>`;
+}
+function cloudSetupHTML(){
+  const configured = isCloudConfigured();
+  if(configured){
+    const code = localStorage.getItem(FB_CODE_KEY);
+    return `<div class="section"><h3 style="margin-top:0">Cloud sync</h3>
+    <p class="msg" style="margin-top:-6px">This device syncs to your Firebase project. Share this device's access code with your father's/others' phones (Settings → Cloud sync → "I have a code") to show them the same live data.</p>
+    <div class="field"><label>Access code (share this with other devices)</label><input readonly value="${esc(code)}" onclick="this.select()"></div>
+    <button class="sm danger" onclick="disconnectCloud()">Disconnect this device</button>
+    </div>`;
+  }
+  return `<div class="section"><h3 style="margin-top:0">Cloud sync (optional)</h3>
+  <p class="msg" style="margin-top:-6px">Connect this device to a free Firebase project so every phone with the same access code sees the same rooms/tenants/rent live. Without this, data stays only on this device. Ask Claude for help creating a free Firebase project if you haven't already — it takes about 10 minutes, once.</p>
+  <div class="field"><label>Firebase config (paste the whole object from your Firebase project settings)</label>
+  <textarea id="fbConfig" rows="5" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...", ...}' style="width:100%;font-family:monospace;font-size:11.5px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px"></textarea></div>
+  <div class="field"><label>Access code</label>
+  <div style="display:flex;gap:6px"><input id="fbCode" placeholder="Shared secret code for this household's data"><button class="sm" onclick="document.getElementById('fbCode').value=genAccessCode()">Generate</button></div>
+  <p class="msg" style="margin-top:4px">First device: tap Generate, then share the code with other phones. Other devices: paste the same config and the same code here.</p></div>
+  <button class="btn" onclick="saveCloudSetup(document.getElementById('fbConfig').value, document.getElementById('fbCode').value.trim())">Connect</button>
+  </div>`;
+}
+function settingsHTML(){
+  return cloudSetupHTML() +
+  `<div class="section"><h3 style="margin-top:0">Backup</h3>
+  <p class="msg" style="margin-top:-6px">A downloadable copy of everything, independent of cloud sync — good to keep in your Google Drive.</p>
+  <button class="sm" onclick="exportBackup()">⬇ Download backup (.json)</button>
+  <button class="sm" onclick="document.getElementById('importFile').click()">⬆ Restore from backup</button>
+  <input type="file" id="importFile" accept="application/json" style="display:none" onchange="importBackup(this.files[0])">
+  </div>
+  <div class="section"><h3 style="margin-top:0">Add a room</h3>
+  <div class="grid3">
+    <div class="field"><label>Room no.</label><input id="newRoomId" placeholder="e.g. 112"></div>
+    <div class="field"><label>Type</label><select id="newRoomType">
+      <option value="single">Single sharing</option>
+      <option value="double">Double sharing</option>
+      <option value="triple" selected>Triple sharing</option>
+    </select></div>
+    <div class="field" style="align-self:end"><button class="btn" onclick="addRoom()">Add room</button></div>
+  </div></div>
+  <div class="section"><h3 style="margin-top:0">All rooms (${state.rooms.length})</h3>
+  <div class="wrap"><table><tr><th>Room</th><th>Type</th><th>Capacity</th><th>Occupied</th><th>Change type</th><th></th></tr>
+  ${sortedRooms().map(r=>{
+    const occ=occupantsOf(r.id).length;
+    return `<tr><td>${r.id}</td><td>${r.type}</td><td>${r.capacity}</td><td>${occ}</td>
+    <td><select onchange="changeRoomType('${r.id}',this.value)">
+      <option value="single" ${r.type==='single'?'selected':''}>Single</option>
+      <option value="double" ${r.type==='double'?'selected':''}>Double</option>
+      <option value="triple" ${r.type==='triple'?'selected':''}>Triple</option>
+    </select></td>
+    <td><button class="sm danger" onclick="deleteRoom('${r.id}')">Delete</button></td></tr>`;
+  }).join('')}
+  </table></div></div>
+  <div class="section"><h3 style="margin-top:0">Danger zone</h3>
+  <p class="msg">Reset replaces every room and tenant with the default floor plan (floors 1–6: rooms 01–11, floor 7: rooms 01–07). This cannot be undone.</p>
+  <button class="sm danger" onclick="resetAll()">Reset to default floor plan</button>
+  <button class="sm danger" onclick="clearTenants()">Clear all tenants (keep rooms)</button>
+  </div>`;
+}
+function render(){
+  document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('active',b.dataset.t===tab));
+  const app=document.getElementById('app');
+  if(tab==='dash') app.innerHTML=dashboardHTML();
+  else if(tab==='rooms') app.innerHTML=roomsHTML();
+  else if(tab==='tenants') app.innerHTML=tenantsHTML();
+  else if(tab==='settings') app.innerHTML=settingsHTML();
+  else app.innerHTML=searchHTML();
+  const mp=document.getElementById('monthPick');
+  if(mp) mp.onchange=()=>{month=mp.value;render();};
+  app.classList.remove('fade-in');
+  void app.offsetWidth;
+  app.classList.add('fade-in');
+}
+document.getElementById('tabs').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  tab=b.dataset.t; editingId=null; modalRoomId=null; renderModal(); render();
+});
+document.getElementById('modalOverlay').addEventListener('click',e=>{
+  if(e.target.id==='modalOverlay') closeModal();
+});
+function togglePaid(id){
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  t.payments[month]=!t.payments[month];
+  save(); render(); if(modalRoomId) renderModal();
+}
+function removeTenant(id){
+  if(!confirm('Remove this tenant?')) return;
+  state.tenants=state.tenants.filter(t=>t.id!==id);
+  if(editingId===id) editingId=null;
+  save(); render(); if(modalRoomId) renderModal();
+}
+function startEdit(id){ editingId=id; render(); }
+function cancelEdit(){ editingId=null; render(); }
+function createTenant({name,phone,joinDate,roomId,rent,advanceAmount}){
+  state.tenants.push({id:'t'+Date.now()+Math.random().toString(36).slice(2,7),name,phone,joinDate,roomId,rent,advanceAmount:Number(advanceAmount||0),advancePaid:Number(advanceAmount||0)>0,vacateDate:'',payments:{}});
+}
+function toggleAdvance(id){
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  t.advancePaid=!t.advancePaid;
+  save(); render(); if(modalRoomId) renderModal();
+}
+function setVacateDate(id,value){
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  t.vacateDate=value||'';
+  save(); render(); if(modalRoomId) renderModal();
+}
+function saveTenant(){
+  const name=document.getElementById('tName').value.trim();
+  const phone=document.getElementById('tPhone').value.trim();
+  const joinDate=document.getElementById('tJoin').value;
+  const roomId=document.getElementById('tRoom').value;
+  const rent=Number(document.getElementById('tRent').value||0);
+  const advanceAmount=Number(document.getElementById('tAdvance').value||0);
+  if(!name||!roomId||!rent){alert('Please fill name, room and rent');return;}
+  if(editingId){
+    const t=state.tenants.find(x=>x.id===editingId);
+    if(t){ Object.assign(t,{name,phone,joinDate,roomId,rent,advanceAmount}); }
+    editingId=null;
+  } else {
+    createTenant({name,phone,joinDate,roomId,rent,advanceAmount});
+  }
+  save(); render();
+}
+function roomModalHTML(id){
+  const r=state.rooms.find(x=>x.id===id);
+  if(!r) return '';
+  const occ=occupantsOf(id);
+  const free=r.capacity-occ.length;
+  return `<div class="modal-head"><h3>Room ${r.id} · ${r.type}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+  <p class="msg" style="margin-top:-6px">${occ.length}/${r.capacity} occupied${free>0?` · ${free} bed${free>1?'s':''} free`:''}</p>
+  ${occ.length?`<div class="wrap"><table><tr><th>Name</th><th>Phone</th><th>Rent</th><th>Advance</th><th>Vacating</th><th></th></tr>
+  ${occ.map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')} <span class="badge ${isPaid(t)?'paid':'unpaid'}">${isPaid(t)?'paid':'unpaid'}</span></td><td><span class="badge ${t.advancePaid?'paid':'unpaid'}">${t.advancePaid?'received':'due'}</span></td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:130px"></td><td><button class="sm" onclick="togglePaid('${t.id}')">Rent</button><button class="sm" onclick="editFromModal('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`).join('')}
+  </table></div>`:''}
+  ${free>0?`<div class="field" style="margin-top:10px"><label>Name</label><input id="mName"></div>
+  <div class="field"><label>Phone</label><input id="mPhone"></div>
+  <div class="field"><label>Join date</label><input type="date" id="mJoin"></div>
+  <div class="field"><label>Monthly rent (₹)</label><input type="number" id="mRent"></div>
+  <div class="field"><label>Advance paid (₹)</label><input type="number" id="mAdvance"></div>
+  <button class="btn" onclick="addTenantToRoom('${r.id}')">Add tenant to ${r.id}</button>`
+  :'<p class="msg">This room is full.</p>'}`;
+}
+function openRoomModal(id){ modalRoomId=id; renderModal(); }
+function closeModal(){ modalRoomId=null; renderModal(); }
+function renderModal(){
+  const overlay=document.getElementById('modalOverlay');
+  const dlg=document.getElementById('modalDialog');
+  if(modalRoomId){ dlg.innerHTML=roomModalHTML(modalRoomId); overlay.classList.add('show'); }
+  else { overlay.classList.remove('show'); }
+}
+function editFromModal(id){ closeModal(); tab='tenants'; editingId=id; render(); }
+function addTenantToRoom(roomId){
+  const name=document.getElementById('mName').value.trim();
+  const phone=document.getElementById('mPhone').value.trim();
+  const joinDate=document.getElementById('mJoin').value;
+  const rent=Number(document.getElementById('mRent').value||0);
+  const advanceAmount=Number(document.getElementById('mAdvance').value||0);
+  if(!name||!rent){alert('Please fill name and rent');return;}
+  createTenant({name,phone,joinDate,roomId,rent,advanceAmount});
+  save(); render(); renderModal();
+}
+function changeRoomType(id,type){
+  const r=state.rooms.find(x=>x.id===id); if(!r) return;
+  const cap=typeCap(type), occ=occupantsOf(id).length;
+  if(occ>cap){ alert('This room has '+occ+' tenant(s) — remove some before shrinking it.'); render(); return; }
+  r.type=type; r.capacity=cap; save(); render();
+}
+function deleteRoom(id){
+  if(occupantsOf(id).length>0){ alert('Room has tenants — remove them first.'); return; }
+  if(!confirm('Delete room '+id+'?')) return;
+  state.rooms=state.rooms.filter(r=>r.id!==id); save(); render();
+}
+function addRoom(){
+  const id=document.getElementById('newRoomId').value.trim();
+  const type=document.getElementById('newRoomType').value;
+  if(!id){alert('Enter a room number');return;}
+  if(state.rooms.some(r=>r.id===id)){alert('That room already exists');return;}
+  state.rooms.push({id,type,capacity:typeCap(type)}); save(); render();
+}
+function resetAll(){
+  if(!confirm('This replaces ALL rooms and tenants with the default floor plan. Continue?')) return;
+  state=defaultState(); editingId=null; save(); render();
+}
+function clearTenants(){
+  if(!confirm('Remove all tenants? Rooms stay as they are.')) return;
+  state.tenants=[]; editingId=null; save(); render();
+}
+function exportBackup(){
+  const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url; a.download='pg-manager-backup-'+new Date().toISOString().slice(0,10)+'.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+function importBackup(file){
+  if(!file) return;
+  const reader=new FileReader();
+  reader.onload=()=>{
+    try{
+      const data=JSON.parse(reader.result);
+      if(!data || !Array.isArray(data.rooms) || !Array.isArray(data.tenants)) throw new Error('bad shape');
+      if(!confirm('Replace all current data with this backup file?')) return;
+      state=data; editingId=null; save(); render();
+    }catch(e){ alert('That file does not look like a valid PG Manager backup.'); }
+  };
+  reader.readAsText(file);
+}
+function renderSearchResults(rooms, tenants, emptyMsg){
+  const out=document.getElementById('searchOut'); if(!out) return;
+  if(!rooms.length && !tenants.length){ out.innerHTML=`<p class="vacant">${emptyMsg||'No matches.'}</p>`; return; }
+  let html='';
+  if(rooms.length){
+    html+=`<div class="wrap"><table><tr><th>Room</th><th>Type</th><th>Occupied</th></tr>
+    ${rooms.map(r=>{const occ=occupantsOf(r.id);return `<tr><td>${esc(r.id)}</td><td>${esc(r.type)}</td><td>${occ.length}/${r.capacity}${occ.length?' — '+occ.map(t=>esc(t.name)).join(', '):''}</td></tr>`;}).join('')}
+    </table></div>`;
+  }
+  if(tenants.length){
+    html+=`<div class="wrap" style="margin-top:${rooms.length?'12px':'0'}"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Rent</th><th>Status</th></tr>
+    ${tenants.map(t=>{const st=monthStatus(t,month);return `<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td><span class="badge ${st==='paid'?'paid':st==='left'?'vacant':'unpaid'}">${st==='left'?'vacated':st}</span></td></tr>`;}).join('')}
+    </table></div>`;
+  }
+  out.innerHTML=html;
+}
+function runSearch(){
+  const q=(document.getElementById('searchQ').value||'').trim().toLowerCase();
+  if(!q){ document.getElementById('searchOut').innerHTML=''; return; }
+  const rooms=state.rooms.filter(r=>r.id.toLowerCase().includes(q));
+  const tenants=state.tenants.filter(t=>(t.name||'').toLowerCase().includes(q) || (t.phone||'').includes(q) || (t.roomId||'').toLowerCase().includes(q));
+  renderSearchResults(rooms, tenants, 'No rooms or tenants match "'+q+'".');
+}
+function quickFilter(kind){
+  document.getElementById('searchQ').value='';
+  if(kind==='vacant'){
+    const rooms=state.rooms.filter(r=>vacantCount(r)>0);
+    renderSearchResults(rooms, [], 'No vacant beds right now.');
+  } else if(kind==='unpaid'){
+    const tenants=state.tenants.filter(t=>monthStatus(t,month)==='unpaid');
+    renderSearchResults([], tenants, 'Everyone has paid this month 🎉');
+  } else if(kind==='advance'){
+    const tenants=state.tenants.filter(t=>!t.advancePaid);
+    renderSearchResults([], tenants, 'No advance pending.');
+  } else if(kind==='vacating'){
+    const tenants=state.tenants.filter(t=>t.vacateDate).sort((a,b)=>a.vacateDate<b.vacateDate?-1:1);
+    renderSearchResults([], tenants, 'No one has given notice.');
+  }
+}
+initApp();
+</script>
+</body>
+</html>
