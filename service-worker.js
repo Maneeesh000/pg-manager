@@ -1,5 +1,5 @@
 // Bump this whenever the app shell changes, so phones pick up the new version.
-const VERSION = 'v12';
+const VERSION = 'v13';
 const SHELL_CACHE = 'pg-manager-shell-' + VERSION;
 const SHELL = [
   './', './index.html', './manifest.json',
@@ -48,6 +48,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   // Leave cross-origin requests (the sync database) to the network.
   if (url.origin !== self.location.origin) return;
-  const key = req.mode === 'navigate' ? './index.html' : req;
+  // The UPI pay page sent to tenants is its own page, not the app.
+  const key = req.mode === 'navigate' && !url.pathname.endsWith('/pay.html') ? './index.html' : req;
   event.respondWith(staleWhileRevalidate(event, key));
 });

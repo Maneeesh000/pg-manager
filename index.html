@@ -229,7 +229,7 @@ function saveLocal(){
 // localStorage when it's swiped away from recent apps. Everything that matters
 // (the data, the sharing code, the deposit settings) is also kept in
 // IndexedDB and restored from there on startup if localStorage came back empty.
-const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules','pgReminderText','pgDeviceId','pgDeviceName','pgJoinedOk'];
+const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules','pgReminderText','pgReceiptText','pgDeviceId','pgDeviceName','pgJoinedOk'];
 function idbOpen(){
   return new Promise((resolve,reject)=>{
     if(!window.indexedDB) return reject(new Error('no idb'));
@@ -680,8 +680,9 @@ function payButton(t){
 // "Remind" opens WhatsApp with the tenant's number and a ready message; you
 // just tap Send. Nothing is sent automatically.
 const REMINDER_KEY='pgReminderText';
-const DEFAULT_REMINDER='Hi {name}, this is a reminder from the PG that your rent of ₹{amount} for room {room} is due on {date}. Please pay at the earliest. Thank you.';
-function reminderTemplate(){ return localStorage.getItem(REMINDER_KEY) || DEFAULT_REMINDER; }
+const DEFAULT_REMINDER='Hey {name}! 👋\n\nYour rent of *₹{amount}* for {period} (room {room}) is now due! ⏰\n\nPay via UPI 📲 {paylink}\n\nRegards, {pg}';
+const OLD_DEFAULT_REMINDER='Hi {name}, this is a reminder from the PG that your rent of ₹{amount} for room {room} is due on {date}. Please pay at the earliest. Thank you.';
+function reminderTemplate(){ const v=localStorage.getItem(REMINDER_KEY); return v && v!==OLD_DEFAULT_REMINDER ? v : DEFAULT_REMINDER; }
 function saveReminderTemplate(v){ v=String(v||'').trim(); if(v && v!==DEFAULT_REMINDER) localStorage.setItem(REMINDER_KEY,v); else localStorage.removeItem(REMINDER_KEY); backupSave(); }
 function waNumber(phone){
   let d=String(phone||'').replace(/\D/g,'');
@@ -689,14 +690,42 @@ function waNumber(phone){
   if(d.length===10) d='91'+d; // Indian mobile without country code
   return d.length>=11 ? d : '';
 }
+// Fill {words} in a message. A line whose {word} has nothing to fill in
+// (say, no UPI ID set yet) is left out, so the message never shows blanks.
+function fillTemplate(tpl, vals){
+  return tpl.split('\n').filter(line=>!(line.match(/\{(\w+)\}/g)||[]).some(w=>{ const k=w.slice(1,-1); return k in vals && (vals[k]===''||vals[k]==null); }))
+    .map(line=>line.replace(/\{(\w+)\}/g,(w,k)=>k in vals?vals[k]:w)).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+}
+function fmtLong(ymd){ return ymd ? pad2(Number(ymd.slice(8,10)))+' '+MONTHS[Number(ymd.slice(5,7))-1]+' '+ymd.slice(0,4) : ''; }
+// The stretch of time one month's rent covers: from its due date to the day
+// before the next one, e.g. "03 Dec 2026 – 02 Jan 2027".
+function rentPeriod(t, m){
+  m=m||month;
+  const start=dueDateFor(t,m), next=dueDateFor(t,addMonths(m,1));
+  const d=new Date(Number(next.slice(0,4)), Number(next.slice(5,7))-1, Number(next.slice(8,10))-1);
+  return fmtLong(start)+' – '+fmtLong(localYMD(d));
+}
+// A link the tenant taps to open their UPI app (GPay, PhonePe, Paytm...) with
+// your UPI ID and the amount filled in. Needs a UPI ID in Settings → PG details.
+function payLink(t, amount){
+  const c=pgConfig(); if(!c.upi) return '';
+  const base=location.origin+location.pathname.replace(/[^/]*$/,'')+'pay.html';
+  const q=new URLSearchParams({pa:c.upi, pn:c.name||'PG', am:String(Math.round(Number(amount)||0)), tn:'Rent '+monthLabel(month)+' room '+(t.roomId||'')});
+  return base+'?'+q.toString();
+}
+function messageVals(t){
+  const st=rentStatus(t), c=pgConfig(), p=paymentOf(t)||{};
+  const amount=st.balance!==undefined&&st.balance>0 ? st.balance : Number(t.rent||0);
+  return {name:t.name||'', room:t.roomId||'', amount:Number(amount).toLocaleString('en-IN'), rent:Number(t.rent||0).toLocaleString('en-IN'),
+    date:fmtLong(st.due), month:monthLabel(month), period:rentPeriod(t), upi:c.upi||'', paylink:payLink(t,amount), pg:c.name||'',
+    paid:Number(p.amount||0).toLocaleString('en-IN'), mode:p.mode||'', paiddate:fmtLong(p.date||''),
+    balance:st.balance>0?'Balance due: *₹'+st.balance.toLocaleString('en-IN')+'*':'Status: Paid in full ✅'};
+}
 function reminderText(t){
-  const {due}=rentStatus(t);
-  const left=rentStatus(t).balance;
-  const upi=pgConfig().upi||'';
-  const vals={name:t.name||'', amount:Number(left!==undefined?left:t.rent||0).toLocaleString('en-IN'), room:t.roomId||'', date:fmtDay(due)+' '+due.slice(0,4), month:MONTHS[Number(month.slice(5,7))-1]+' '+month.slice(0,4), upi};
-  const tpl=reminderTemplate();
-  let text=tpl.replace(/\{(name|amount|room|date|month|upi)\}/g,(m,k)=>vals[k]);
-  if(upi && !tpl.includes('{upi}')) text+='\nPay by UPI to: '+upi;
+  const tpl=reminderTemplate(), vals=messageVals(t);
+  let text=fillTemplate(tpl, vals);
+  // Older custom messages without a pay link still get one at the end.
+  if(vals.paylink && !/\{(upi|paylink)\}/.test(tpl)) text+='\n\nPay via UPI 📲 '+vals.paylink;
   return text;
 }
 function remindButton(t){
@@ -780,14 +809,12 @@ function undoPaid(id){
   const p=Object.assign({}, t.payments); delete p[month]; t.payments=p;
   save(); refreshAll();
 }
-function receiptText(t){
-  const p=paymentOf(t)||{amount:0,mode:'',date:''}, st=rentStatus(t), c=pgConfig();
-  const lines=['🧾 Rent receipt'+(c.name?' – '+c.name:''), 'Name: '+t.name, 'Room: '+t.roomId, 'Month: '+monthLabel(month), 'Rent: '+rupees(t.rent),
-    'Received: '+rupees(p.amount)+(p.mode?' by '+p.mode:'')+(p.date?' on '+fmtDate(p.date):'')];
-  lines.push(st.balance>0 ? 'Balance due: '+rupees(st.balance) : 'Status: Paid in full');
-  lines.push('Thank you!');
-  return lines.join('\n');
-}
+// ---- Payment received message with receipt ----
+const RECEIPT_KEY='pgReceiptText';
+const DEFAULT_RECEIPT='Payment received! 🎉\n\nHi {name}, we have received your payment of *₹{paid}* for {period}. Thank you for paying your rent! 🙏\n\n🧾 *Rent receipt*\nName: {name}\nRoom: {room}\nPeriod: {period}\nRent: ₹{rent}\nAmount received: ₹{paid}\nPaid by: {mode}\nPaid on: {paiddate}\n{balance}\n\nRegards, {pg}';
+function receiptTemplate(){ return localStorage.getItem(RECEIPT_KEY) || DEFAULT_RECEIPT; }
+function saveReceiptTemplate(v){ v=String(v||'').trim(); if(v && v!==DEFAULT_RECEIPT) localStorage.setItem(RECEIPT_KEY,v); else localStorage.removeItem(RECEIPT_KEY); backupSave(); }
+function receiptText(t){ return fillTemplate(receiptTemplate(), messageVals(t)); }
 // Opens WhatsApp with the tenant's number, or the share menu if there's no number.
 function sendWhatsApp(phone, text){
   const num=waNumber(phone);
@@ -1269,10 +1296,16 @@ function settingsHTML(){
   <button class="btn" onclick="savePgConfig()">Save</button>
   </div>
   <div class="section"><h3 style="margin-top:0">Rent reminder message</h3>
-  <p class="msg" style="margin-top:-6px">Sent on WhatsApp when you tap <b>Remind</b> next to a tenant who hasn't paid. These words get filled in: {name}, {amount}, {room}, {date}, {month}, {upi}. If you set a UPI ID under PG details, it's added at the end automatically.</p>
-  <textarea id="remText" rows="4" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px;font:inherit;font-size:13px">${esc(reminderTemplate())}</textarea>
+  <p class="msg" style="margin-top:-6px">Sent on WhatsApp when you tap <b>Remind</b> next to a tenant who hasn't paid. These words get filled in: {name}, {amount}, {room}, {period}, {date}, {month}, {paylink}, {upi}, {pg}. {paylink} is a link that opens the tenant's UPI app with the amount filled in (set your UPI ID under PG details first). A line is left out if its word has nothing to fill in.</p>
+  <textarea id="remText" rows="8" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px;font:inherit;font-size:13px">${esc(reminderTemplate())}</textarea>
   <button class="btn" style="margin-top:6px" onclick="saveReminderTemplate(document.getElementById('remText').value);alert('Saved')">Save</button>
   <button class="sm" onclick="saveReminderTemplate('');render()">Reset to default</button>
+  </div>
+  <div class="section"><h3 style="margin-top:0">Payment received message</h3>
+  <p class="msg" style="margin-top:-6px">Sent on WhatsApp with the receipt when you tap <b>Save &amp; send receipt</b> or <b>Receipt</b>. These words get filled in: {name}, {room}, {period}, {rent}, {paid}, {mode}, {paiddate}, {balance}, {month}, {pg}.</p>
+  <textarea id="rcptText" rows="12" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px;font:inherit;font-size:13px">${esc(receiptTemplate())}</textarea>
+  <button class="btn" style="margin-top:6px" onclick="saveReceiptTemplate(document.getElementById('rcptText').value);alert('Saved')">Save</button>
+  <button class="sm" onclick="saveReceiptTemplate('');render()">Reset to default</button>
   </div>
   <div class="section"><h3 style="margin-top:0">Deposit</h3>
   <p class="msg" style="margin-top:-6px">The usual deposit amount. It's filled in automatically when you add a tenant, and you can still change it for one person.</p>

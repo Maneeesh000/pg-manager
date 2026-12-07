@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Pay rent</title>
+<style>
+:root{--bg:#f4f5f7;--surface:#fff;--text:#1a1d23;--muted:#6b7280;--accent:#2563eb;--good:#16a34a}
+@media (prefers-color-scheme:dark){:root{--bg:#15171c;--surface:#1e2127;--text:#e8e9ec;--muted:#9aa0ab;--accent:#5b8def}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,Segoe UI,Roboto,sans-serif;display:flex;justify-content:center;padding:24px 16px}
+.card{background:var(--surface);border-radius:16px;padding:22px;max-width:400px;width:100%;box-shadow:0 1px 3px rgba(0,0,0,.08);text-align:center}
+h1{font-size:17px;margin:0 0 4px}
+.note{color:var(--muted);font-size:13px;margin:0 0 18px}
+.amt{font-size:34px;font-weight:800;margin:6px 0 18px}
+a.pay{display:block;background:var(--good);color:#fff;text-decoration:none;font-weight:700;font-size:16px;padding:14px;border-radius:12px}
+.upi{margin-top:18px;font-size:13px;color:var(--muted)}
+.row{display:flex;gap:6px;margin-top:6px}
+.row input{flex:1;font-family:monospace;font-size:14px;padding:9px;border-radius:8px;border:1px solid #ccc;background:var(--bg);color:var(--text)}
+.row button{border:none;border-radius:8px;padding:0 14px;background:var(--accent);color:#fff;font-weight:600}
+.small{font-size:12px;color:var(--muted);margin-top:16px;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="card" id="c"></div>
+<script>
+// Rent payment page linked from the reminder message. It opens the tenant's
+// UPI app with the PG's UPI ID and the amount filled in. Nothing is stored.
+(function(){
+  const q=new URLSearchParams(location.search);
+  const pa=(q.get('pa')||'').trim(), pn=q.get('pn')||'PG', am=q.get('am')||'', tn=q.get('tn')||'Rent';
+  const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const c=document.getElementById('c');
+  if(!/^[\w.\-]+@[\w.\-]+$/.test(pa)){ c.innerHTML='<h1>This payment link is incomplete</h1><p class="note">Please ask your PG owner for their UPI ID.</p>'; return; }
+  // Spaces as %20 and the UPI ID left as it is: some UPI apps misread '+' or '%40'.
+  const upi='upi://pay?pa='+pa+'&pn='+encodeURIComponent(pn)+(Number(am)>0?'&am='+encodeURIComponent(am):'')+'&cu=INR&tn='+encodeURIComponent(tn);
+  const amt=Number(am)>0 ? '₹'+Number(am).toLocaleString('en-IN') : '';
+  c.innerHTML=`<h1>${esc(pn)}</h1><p class="note">${esc(tn)}</p>
+    ${amt?`<div class="amt">${amt}</div>`:''}
+    <a class="pay" href="${esc(upi)}">Pay ${amt} with a UPI app</a>
+    <div class="upi">Or pay to this UPI ID from any app:
+      <div class="row"><input readonly value="${esc(pa)}" onclick="this.select()"><button id="cp">Copy</button></div></div>
+    <p class="small">The button opens GPay, PhonePe, Paytm or your bank's app. If it doesn't, copy the UPI ID and pay from your app.<br>After paying, send the screenshot to the PG owner on WhatsApp.</p>`;
+  document.getElementById('cp').onclick=()=>{ navigator.clipboard&&navigator.clipboard.writeText(pa).then(()=>{ document.getElementById('cp').textContent='Copied'; }); };
+})();
+</script>
+</body>
+</html>
