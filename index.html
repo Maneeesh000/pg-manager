@@ -103,6 +103,31 @@ tr.vacating td{color:var(--bad)}
 #updateBar{position:fixed;left:12px;right:12px;bottom:calc(70px + env(safe-area-inset-bottom,0px));background:var(--text);color:var(--bg);border-radius:10px;padding:10px 14px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;z-index:40}
 #updateBar.hide{display:none}
 #updateBar button{background:var(--accent);color:var(--accent-text);border:none;border-radius:8px;padding:6px 12px;font-weight:600;cursor:pointer}
+.chip.on{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+#sheetOverlay{position:fixed;inset:0;background:rgba(0,0,0,.42);display:flex;align-items:center;justify-content:center;padding:16px;z-index:60;opacity:0;pointer-events:none;transition:opacity .18s ease}
+#sheetOverlay.show{opacity:1;pointer-events:auto}
+#sheetOverlay.show .dialog{transform:translateY(0) scale(1);opacity:1}
+textarea{width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px;font:inherit;font-size:13px}
+details.more{margin:4px 0 10px}
+details.more summary{font-size:12.5px;color:var(--accent);cursor:pointer;font-weight:600}
+a.sm.linkbtn{display:inline-block;padding:5px 10px;font-size:11.5px;border-radius:8px;background:var(--bg);color:var(--text);text-decoration:none;font-weight:500}
+.tname{color:var(--accent);cursor:pointer;font-weight:600}
+#printArea{display:none}
+@media print{
+  body>*:not(#printArea){display:none!important}
+  body::before{display:none}
+  html,body{background:#fff!important}
+  #printArea{display:block;color:#000;background:#fff;font-size:13px;padding:10px}
+  #printArea h1{font-size:20px;margin:0}
+  #printArea h2{font-size:16px;margin:16px 0 8px}
+  #printArea h3{font-size:14px;margin:14px 0 4px}
+  #printArea .addr{margin:2px 0 0;color:#333}
+  #printArea table{font-size:13px}
+  #printArea th{width:35%;color:#333;text-transform:none;font-size:12px}
+  #printArea th,#printArea td{border-bottom:1px solid #ccc}
+  #printArea .sign{display:flex;justify-content:space-between;margin-top:60px}
+  #printArea .sign div{border-top:1px solid #000;padding-top:4px;width:40%}
+}
 .chip{padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;cursor:pointer}
 </style>
 </head>
@@ -120,11 +145,15 @@ tr.vacating td{color:var(--bad)}
   <button data-t="dash" class="active"><span class="ic">🏠</span>Dashboard</button>
   <button data-t="rooms"><span class="ic">🛏️</span>Rooms</button>
   <button data-t="tenants"><span class="ic">👥</span>Tenants</button>
+  <button data-t="money"><span class="ic">💰</span>Money</button>
+  <button data-t="issues"><span class="ic">🛠️</span>Issues</button>
   <button data-t="search"><span class="ic">🔍</span>Search</button>
   <button data-t="settings"><span class="ic">⚙️</span>Settings</button>
 </nav>
 <div id="updateBar" class="hide"><span>A new version of PG Manager is ready.</span><button onclick="location.reload()">Reload</button></div>
 <div id="modalOverlay"><div id="modalDialog" class="dialog"></div></div>
+<div id="sheetOverlay"><div id="sheetDialog" class="dialog"></div></div>
+<div id="printArea"></div>
 <script>
 function pad2(n){ return String(n).padStart(2,'0'); }
 function localYMD(d){ d=d||new Date(); return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate()); }
@@ -172,16 +201,18 @@ const TOMBSTONE_TTL=180*24*60*60*1000; // forget deletions after 180 days
 let baseline={}; // key -> JSON of each record as last saved, used to detect what changed
 function recKey(kind,id){ return kind+':'+id; }
 function stripMeta(r){ const {updatedAt,...rest}=r; return JSON.stringify(rest); }
+// Every list of records that is saved and synced. 'config' holds one record
+// (id 'pg') with the PG's name, address, UPI ID and house rules.
+const KINDS=[['room','rooms'],['tenant','tenants'],['expense','expenses'],['complaint','complaints'],['config','config']];
 function eachRecord(st, fn){
-  (st.rooms||[]).forEach(r=>fn('room',r));
-  (st.tenants||[]).forEach(t=>fn('tenant',t));
+  KINDS.forEach(([kind,list])=>(st[list]||[]).forEach(r=>fn(kind,r)));
 }
 function resetBaseline(){
   baseline={};
   eachRecord(state,(k,r)=>{ baseline[recKey(k,r.id)]=stripMeta(r); });
 }
 function normalizeState(st){
-  st.rooms=st.rooms||[]; st.tenants=st.tenants||[]; st.deleted=st.deleted||{};
+  KINDS.forEach(([,list])=>{ st[list]=st[list]||[]; }); st.deleted=st.deleted||{};
   st.tenants.forEach(t=>{ t.payments=t.payments||{}; });
   return st;
 }
@@ -279,21 +310,21 @@ function mergeStates(a, b){
     return out;
   }
   // Records saved before per-record timestamps existed fall back to their copy's overall timestamp.
-  const merged={
-    rooms: pick('room', a.rooms, b.rooms, a.updatedAt, b.updatedAt),
-    tenants: pick('tenant', a.tenants, b.tenants, a.updatedAt, b.updatedAt),
-    deleted,
-    updatedAt: Math.max(a.updatedAt||0, b.updatedAt||0)
-  };
+  const merged={};
+  KINDS.forEach(([kind,list])=>{ merged[list]=pick(kind, a[list], b[list], a.updatedAt, b.updatedAt); });
+  merged.deleted=deleted;
+  merged.updatedAt=Math.max(a.updatedAt||0, b.updatedAt||0);
   return merged;
 }
 function sameData(x, y){
   if(!x || !y) return false;
-  const canon=st=>JSON.stringify({
-    rooms:(st.rooms||[]).slice().sort((p,q)=>String(p.id).localeCompare(String(q.id))).map(r=>Object.keys(r).sort().reduce((o,k)=>(o[k]=r[k],o),{})),
-    tenants:(st.tenants||[]).slice().sort((p,q)=>String(p.id).localeCompare(String(q.id))).map(t=>({...Object.keys(t).sort().reduce((o,k)=>(o[k]=t[k],o),{}),payments:Object.keys(t.payments||{}).sort().reduce((o,k)=>(o[k]=t.payments[k],o),{})})),
-    deleted:Object.keys(st.deleted||{}).sort().reduce((o,k)=>(o[k]=st.deleted[k],o),{})
-  });
+  // Compare with keys sorted at every level, so key order never matters.
+  const sortKeys=v=>Array.isArray(v)?v.map(sortKeys):(v&&typeof v==='object')?Object.keys(v).sort().reduce((o,k)=>(o[k]=sortKeys(v[k]),o),{}):v;
+  const canon=st=>{
+    const out={deleted:sortKeys(st.deleted||{})};
+    KINDS.forEach(([,list])=>{ out[list]=sortKeys((st[list]||[]).slice().sort((p,q)=>String(p.id).localeCompare(String(q.id)))); });
+    return JSON.stringify(out);
+  };
   return canon(x)===canon(y);
 }
 // Replace local data with a merged copy (only re-render if something changed).
@@ -503,21 +534,34 @@ function dueDateFor(t, m){
   const last=new Date(y,mo,0).getDate();
   return m+'-'+pad2(Math.min(day,last));
 }
-// paid | due (due date reached) | upcoming (later this month) | notyet (rent starts later) | left (vacated)
+// A month's payment is stored as {amount, mode, date} (older data stores just
+// true, meaning the full rent was paid). Less than the rent is a part payment.
+function paymentOf(t, m){
+  const p=t.payments && t.payments[m||month];
+  if(!p) return null;
+  if(p===true) return {amount:Number(t.rent||0), mode:'', date:''};
+  return {amount:Number(p.amount||0), mode:p.mode||'', date:p.date||''};
+}
+function paidAmount(t, m){ const p=paymentOf(t,m); return p ? p.amount : 0; }
+// paid | partial (part paid) | due (due date reached) | upcoming (later this month) | notyet (rent starts later) | left (vacated)
 function rentStatus(t, m){
   m=m||month;
   const due=dueDateFor(t,m), start=rentStartOf(t);
   if(start && due<start) return {st:'notyet', due:start};
   if(t.vacateDate && t.vacateDate<=due) return {st:'left', due};
-  if(t.payments && t.payments[m]) return {st:'paid', due};
-  return {st: due<=localYMD() ? 'due' : 'upcoming', due};
+  const paid=paidAmount(t,m), rent=Number(t.rent||0);
+  if(paymentOf(t,m) && paid>=rent) return {st:'paid', due, paid, balance:0};
+  if(paid>0) return {st:'partial', due, paid, balance:rent-paid};
+  return {st: due<=localYMD() ? 'due' : 'upcoming', due, paid:0, balance:rent};
 }
-function owesThisMonth(t){ const st=rentStatus(t).st; return st==='paid'||st==='due'||st==='upcoming'; }
+function owesThisMonth(t){ const st=rentStatus(t).st; return st==='paid'||st==='partial'||st==='due'||st==='upcoming'; }
 function isPaid(t){ return rentStatus(t).st==='paid'; }
-function isUnpaid(t){ const st=rentStatus(t).st; return st==='due'||st==='upcoming'; }
+function isUnpaid(t){ const st=rentStatus(t).st; return st==='due'||st==='upcoming'||st==='partial'; }
+function balanceOf(t){ return isUnpaid(t) ? rentStatus(t).balance : 0; }
 function statusBadge(t){
-  const {st,due}=rentStatus(t);
+  const {st,due,balance}=rentStatus(t);
   if(st==='paid') return '<span class="badge paid">Paid</span>';
+  if(st==='partial') return `<span class="badge unpaid">${rupees(balance)} left</span>`;
   if(st==='due') return `<span class="badge unpaid">Due ${fmtDay(due)}</span>`;
   if(st==='upcoming') return `<span class="badge soon">Due ${fmtDay(due)}</span>`;
   if(st==='notyet') return `<span class="badge vacant">Starts ${fmtDay(due)}</span>`;
@@ -525,8 +569,9 @@ function statusBadge(t){
 }
 function payButton(t){
   const st=rentStatus(t).st;
-  if(st==='paid') return `<button class="sm" onclick="togglePaid('${t.id}')">Undo paid</button>`;
-  if(st==='due'||st==='upcoming') return `<button class="sm pay" onclick="togglePaid('${t.id}')">✓ Mark paid</button>${remindButton(t)}`;
+  if(st==='paid') return `<button class="sm" onclick="sendReceipt('${t.id}')">🧾 Receipt</button><button class="sm" onclick="undoPaid('${t.id}')">Undo paid</button>`;
+  if(st==='partial') return `<button class="sm pay" onclick="openPay('${t.id}')">+ Add payment</button><button class="sm" onclick="sendReceipt('${t.id}')">🧾 Receipt</button>${remindButton(t)}`;
+  if(st==='due'||st==='upcoming') return `<button class="sm pay" onclick="openPay('${t.id}')">✓ Mark paid</button>${remindButton(t)}`;
   return '';
 }
 
@@ -545,8 +590,13 @@ function waNumber(phone){
 }
 function reminderText(t){
   const {due}=rentStatus(t);
-  const vals={name:t.name||'', amount:Number(t.rent||0).toLocaleString('en-IN'), room:t.roomId||'', date:fmtDay(due)+' '+due.slice(0,4), month:MONTHS[Number(month.slice(5,7))-1]+' '+month.slice(0,4)};
-  return reminderTemplate().replace(/\{(name|amount|room|date|month)\}/g,(m,k)=>vals[k]);
+  const left=rentStatus(t).balance;
+  const upi=pgConfig().upi||'';
+  const vals={name:t.name||'', amount:Number(left!==undefined?left:t.rent||0).toLocaleString('en-IN'), room:t.roomId||'', date:fmtDay(due)+' '+due.slice(0,4), month:MONTHS[Number(month.slice(5,7))-1]+' '+month.slice(0,4), upi};
+  const tpl=reminderTemplate();
+  let text=tpl.replace(/\{(name|amount|room|date|month|upi)\}/g,(m,k)=>vals[k]);
+  if(upi && !tpl.includes('{upi}')) text+='\nPay by UPI to: '+upi;
+  return text;
 }
 function remindButton(t){
   const sent=t.reminded && t.reminded[month];
@@ -560,6 +610,272 @@ function remindRent(id){
   t.reminded=Object.assign({}, t.reminded, {[month]:localYMD()});
   save(); render(); if(modalRoomId) renderModal();
 }
+// ---- PG details (shared between phones) ----
+// Name, address, UPI ID and house rules. Saved with the data so every phone
+// sees the same, and used on receipts, reminders and the printed agreement.
+function pgConfig(){ return ((state && state.config)||[]).find(c=>c.id==='pg')||{}; }
+function savePgConfig(){
+  const v=id=>document.getElementById(id).value.trim();
+  let c=state.config.find(x=>x.id==='pg');
+  if(!c){ c={id:'pg'}; state.config.push(c); }
+  Object.assign(c,{name:v('pgName'), address:v('pgAddress'), upi:v('pgUpi'), rules:document.getElementById('pgRules').value.trim()});
+  save(); alert('Saved'); render();
+}
+function monthLabel(m){ return MONTHS[Number(m.slice(5,7))-1]+' '+m.slice(0,4); }
+function fmtDate(ymd){ return ymd ? fmtDay(ymd)+' '+ymd.slice(0,4) : ''; }
+function addMonths(m, n){ const [y,mo]=m.split('-').map(Number); const d=new Date(y,mo-1+n,1); return d.getFullYear()+'-'+pad2(d.getMonth()+1); }
+
+// ---- Second dialog (payments, tenant details, notices) ----
+// Opens on top of the room dialog, so you can record a payment from a room
+// and land back in the same room.
+let sheet=null;
+function openSheet(s){ sheet=s; renderSheet(); }
+function closeSheet(){ sheet=null; renderSheet(); }
+function renderSheet(){
+  const overlay=document.getElementById('sheetOverlay'), dlg=document.getElementById('sheetDialog');
+  let html='';
+  if(sheet){
+    const t=sheet.id ? state.tenants.find(x=>x.id===sheet.id) : null;
+    if(sheet.kind==='pay' && t) html=payFormHTML(t);
+    else if(sheet.kind==='tenant' && t) html=tenantDetailHTML(t);
+    else if(sheet.kind==='notice') html=noticeHTML();
+    else sheet=null;
+  }
+  if(sheet){ dlg.innerHTML=html; overlay.classList.add('show'); }
+  else overlay.classList.remove('show');
+}
+function refreshAll(){ render(); if(modalRoomId) renderModal(); if(sheet) renderSheet(); }
+
+// ---- Recording rent payments ----
+const PAY_MODES=['Cash','UPI','Bank transfer','Other'], MODE_KEY='pgLastPayMode';
+function openPay(id){ openSheet({kind:'pay', id}); }
+function pickMode(btn){ btn.parentNode.querySelectorAll('.chip').forEach(b=>b.classList.toggle('on', b===btn)); }
+function payFormHTML(t){
+  const st=rentStatus(t), last=localStorage.getItem(MODE_KEY)||'Cash';
+  return `<div class="modal-head"><h3>Rent from ${esc(t.name)}</h3><button class="modal-close" onclick="closeSheet()" aria-label="Close">&times;</button></div>
+  <p class="msg" style="margin-top:-6px">Room ${esc(t.roomId)} · ${monthLabel(month)} · rent ${rupees(t.rent)}${st.paid?` · already received ${rupees(st.paid)}`:''}</p>
+  <div class="field"><label>Amount received now (₹)</label><input type="number" inputmode="numeric" id="payAmt" value="${st.balance||t.rent||''}"></div>
+  <div class="field"><label>Paid by</label><div class="chiprow" id="payModes">${PAY_MODES.map(m=>`<button type="button" class="chip${m===last?' on':''}" onclick="pickMode(this)">${m}</button>`).join('')}</div></div>
+  <div class="field"><label>Date received</label><input type="date" id="payDate" value="${localYMD()}"></div>
+  <p class="msg">Less than the rent is saved as a part payment, and the balance stays due.</p>
+  <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" onclick="savePay('${t.id}',false)">Save</button><button class="btn" style="background:#25D366;color:#fff" onclick="savePay('${t.id}',true)">Save &amp; send receipt</button></div>`;
+}
+function savePay(id, send){
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  const amt=Number(document.getElementById('payAmt').value||0);
+  if(!(amt>0)){ alert('Enter the amount received.'); return; }
+  const on=document.querySelector('#payModes .chip.on'); const mode=on?on.textContent:'Cash';
+  const date=document.getElementById('payDate').value||localYMD();
+  localStorage.setItem(MODE_KEY, mode);
+  const prev=paymentOf(t, month);
+  const modes=prev && prev.mode && prev.mode!==mode ? prev.mode+' + '+mode : mode;
+  t.payments=Object.assign({}, t.payments, {[month]:{amount:(prev?prev.amount:0)+amt, mode:modes, date}});
+  save(); closeSheet(); refreshAll();
+  if(send) sendReceipt(id);
+}
+function undoPaid(id){
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  if(!confirm('Remove the rent payment recorded for '+t.name+' in '+monthLabel(month)+'?')) return;
+  const p=Object.assign({}, t.payments); delete p[month]; t.payments=p;
+  save(); refreshAll();
+}
+function receiptText(t){
+  const p=paymentOf(t)||{amount:0,mode:'',date:''}, st=rentStatus(t), c=pgConfig();
+  const lines=['🧾 Rent receipt'+(c.name?' – '+c.name:''), 'Name: '+t.name, 'Room: '+t.roomId, 'Month: '+monthLabel(month), 'Rent: '+rupees(t.rent),
+    'Received: '+rupees(p.amount)+(p.mode?' by '+p.mode:'')+(p.date?' on '+fmtDate(p.date):'')];
+  lines.push(st.balance>0 ? 'Balance due: '+rupees(st.balance) : 'Status: Paid in full');
+  lines.push('Thank you!');
+  return lines.join('\n');
+}
+// Opens WhatsApp with the tenant's number, or the share menu if there's no number.
+function sendWhatsApp(phone, text){
+  const num=waNumber(phone);
+  if(num) window.open('https://wa.me/'+num+'?text='+encodeURIComponent(text),'_blank');
+  else if(navigator.share) navigator.share({text}).catch(()=>{});
+  else window.open('https://wa.me/?text='+encodeURIComponent(text),'_blank');
+}
+function chatTenant(id){ const t=state.tenants.find(x=>x.id===id); if(t) sendWhatsApp(t.phone, 'Hi '+t.name+', '); }
+function sendReceipt(id){ const t=state.tenants.find(x=>x.id===id); if(t) sendWhatsApp(t.phone, receiptText(t)); }
+
+// ---- Expenses ----
+const EXPENSE_CATS=['Electricity','Water','Staff salary','Groceries / food','Gas','Repairs','Internet','Cleaning','Building rent / EMI','Other'];
+function expensesIn(m){ return state.expenses.filter(e=>(e.date||'').slice(0,7)===m).sort((a,b)=>(b.date||'').localeCompare(a.date||'')); }
+function addExpense(){
+  const amount=Number(document.getElementById('exAmt').value||0);
+  const date=document.getElementById('exDate').value;
+  if(!(amount>0)||!date){ alert('Enter the amount and date.'); return; }
+  state.expenses.push({id:'e'+Date.now()+Math.random().toString(36).slice(2,6), date, category:document.getElementById('exCat').value, amount, note:document.getElementById('exNote').value.trim()});
+  save(); render();
+}
+function removeExpense(id){
+  if(!confirm('Delete this expense?')) return;
+  state.expenses=state.expenses.filter(e=>e.id!==id); save(); render();
+}
+// Rent actually received in a month (part payments included).
+function collectedIn(m){ return state.tenants.reduce((s,t)=>s+paidAmount(t,m),0); }
+function moneyHTML(){
+  const col=collectedIn(month), exps=expensesIn(month), spent=exps.reduce((s,e)=>s+Number(e.amount||0),0);
+  const pending=state.tenants.filter(isUnpaid).reduce((s,t)=>s+balanceOf(t),0);
+  const byMode={}; state.tenants.forEach(t=>{ const p=paymentOf(t); if(p&&p.amount){ const k=p.mode||'Not recorded'; byMode[k]=(byMode[k]||0)+p.amount; } });
+  const byCat={}; exps.forEach(e=>{ byCat[e.category]=(byCat[e.category]||0)+Number(e.amount||0); });
+  const today=localYMD(), defDate= month===today.slice(0,7) ? today : month+'-01';
+  const hist=[]; for(let i=5;i>=0;i--){ const m=addMonths(month,-i), c=collectedIn(m), e=expensesIn(m).reduce((s,x)=>s+Number(x.amount||0),0); hist.push(`<tr${m===month?' style="font-weight:700"':''}><td>${monthLabel(m)}</td><td>${rupees(c)}</td><td>${rupees(e)}</td><td style="color:var(--${c-e>=0?'good':'bad'})">${rupees(c-e)}</td></tr>`); }
+  return `<div class="field" style="max-width:200px"><label>Month</label><input type="month" id="monthPick" value="${month}"></div>
+  <div class="cards">
+    <div class="card"><div class="n" style="color:var(--good)">${rupees(col)}</div><div class="l">Rent received</div></div>
+    <div class="card"><div class="n" style="color:var(--bad)">${rupees(spent)}</div><div class="l">Expenses</div></div>
+    <div class="card"><div class="n" style="color:var(--${col-spent>=0?'good':'bad'})">${rupees(col-spent)}</div><div class="l">Profit</div></div>
+    <div class="card"><div class="n" style="color:var(--warn)">${rupees(pending)}</div><div class="l">Rent still to come</div></div>
+  </div>
+  <div class="section"><h3 style="margin-top:0">Add an expense</h3>
+  <div class="grid3">
+    <div class="field"><label>Amount (₹)</label><input type="number" inputmode="numeric" id="exAmt"></div>
+    <div class="field"><label>Type</label><select id="exCat">${EXPENSE_CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
+    <div class="field"><label>Date</label><input type="date" id="exDate" value="${defDate}"></div>
+    <div class="field" style="grid-column:1/-1"><label>Note (optional)</label><input id="exNote" placeholder="e.g. EB bill March, plumber for room 305"></div>
+  </div>
+  <button class="btn" onclick="addExpense()">Add expense</button></div>
+  <div class="section"><h3 style="margin-top:0">Expenses in ${monthLabel(month)}</h3>
+  ${Object.keys(byCat).length?`<div class="chiprow">${Object.entries(byCat).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<span class="chip">${esc(k)}: <b>${rupees(v)}</b></span>`).join('')}</div>`:''}
+  <div class="wrap"><table><tr><th>Date</th><th>Type</th><th>Amount</th><th>Note</th><th></th></tr>
+  ${exps.map(e=>`<tr><td>${fmtDay(e.date)}</td><td>${esc(e.category)}</td><td>${rupees(e.amount)}</td><td>${esc(e.note)}</td><td><button class="sm danger" onclick="removeExpense('${e.id}')">Delete</button></td></tr>`).join('')||'<tr><td colspan=5 class="vacant">No expenses this month</td></tr>'}
+  </table></div></div>
+  <div class="section"><h3 style="margin-top:0">Rent received by</h3>
+  <div class="wrap"><table><tr><th>Paid by</th><th>Amount</th></tr>${Object.entries(byMode).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${rupees(v)}</td></tr>`).join('')||'<tr><td colspan=2 class="vacant">No rent received yet</td></tr>'}</table></div></div>
+  <div class="section"><h3 style="margin-top:0">Last 6 months</h3>
+  <div class="wrap"><table><tr><th>Month</th><th>Rent received</th><th>Expenses</th><th>Profit</th></tr>${hist.join('')}</table></div>
+  <p class="msg">Rent from tenants you've removed from the app isn't counted.</p></div>
+  <div class="section"><h3 style="margin-top:0">Download for Excel</h3>
+  <p class="msg" style="margin-top:-6px">Opens in Excel or Google Sheets.</p>
+  <button class="sm" onclick="exportRentCSV()">⬇ Rent list, ${monthLabel(month)}</button>
+  <button class="sm" onclick="exportExpensesCSV()">⬇ Expenses, ${monthLabel(month)}</button></div>`;
+}
+function downloadCSV(name, rows){
+  const csv='﻿'+rows.map(r=>r.map(v=>{ v=String(v??''); return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; }).join(',')).join('\r\n');
+  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+function exportRentCSV(){
+  const label={paid:'Paid',partial:'Part paid',due:'Due',upcoming:'Due later',notyet:'Not started',left:'Vacated'};
+  const rows=[['Name','Room','Phone','Rent','Due date','Received','Paid by','Received on','Balance','Status']];
+  state.tenants.slice().sort(byRoom).forEach(t=>{ const s=rentStatus(t), p=paymentOf(t)||{};
+    rows.push([t.name,t.roomId,t.phone,t.rent,s.due,p.amount||0,p.mode||'',p.date||'',s.balance||0,label[s.st]]); });
+  downloadCSV('rent-'+month+'.csv', rows);
+}
+function exportExpensesCSV(){
+  downloadCSV('expenses-'+month+'.csv', [['Date','Type','Amount','Note'], ...expensesIn(month).map(e=>[e.date,e.category,e.amount,e.note])]);
+}
+
+// ---- Complaints and maintenance ----
+function openComplaints(){ return state.complaints.filter(c=>c.status!=='done').sort((a,b)=>(a.date||'').localeCompare(b.date||'')); }
+function daysSince(ymd){ return ymd ? Math.max(0, Math.round((new Date(localYMD())-new Date(ymd))/86400000)) : 0; }
+function addComplaint(prefix, roomId){
+  const issue=document.getElementById(prefix+'Issue').value.trim();
+  if(!issue){ alert('Describe the problem.'); return; }
+  const room=roomId!==undefined ? roomId : document.getElementById(prefix+'Room').value;
+  state.complaints.push({id:'c'+Date.now()+Math.random().toString(36).slice(2,6), roomId:room, issue, date:localYMD(), status:'open'});
+  save(); refreshAll();
+}
+function setComplaintDone(id, done){
+  const c=state.complaints.find(x=>x.id===id); if(!c) return;
+  c.status=done?'done':'open'; c.doneDate=done?localYMD():'';
+  save(); refreshAll();
+}
+function removeComplaint(id){
+  if(!confirm('Delete this complaint?')) return;
+  state.complaints=state.complaints.filter(c=>c.id!==id); save(); refreshAll();
+}
+function complaintTable(list, empty){
+  return `<div class="wrap"><table><tr><th>Room</th><th>Problem</th><th>Logged</th><th></th></tr>
+  ${list.map(c=>{ const d=daysSince(c.date); return `<tr><td><b>${esc(c.roomId||'Common')}</b></td><td>${esc(c.issue)}</td><td style="white-space:nowrap">${fmtDay(c.date)}${c.status==='done'?` <span class="badge paid">Fixed ${fmtDay(c.doneDate)}</span>`:d>=3?` <span class="badge unpaid">${d} days</span>`:''}</td>
+  <td style="white-space:nowrap">${c.status==='done'?`<button class="sm" onclick="setComplaintDone('${c.id}',false)">Reopen</button>`:`<button class="sm pay" onclick="setComplaintDone('${c.id}',true)">✓ Fixed</button>`}<button class="sm danger" onclick="removeComplaint('${c.id}')">Delete</button></td></tr>`; }).join('') || `<tr><td colspan=4 class="vacant">${empty}</td></tr>`}
+  </table></div>`;
+}
+function issuesHTML(){
+  const done=state.complaints.filter(c=>c.status==='done').sort((a,b)=>(b.doneDate||'').localeCompare(a.doneDate||'')).slice(0,30);
+  return `<div class="section"><h3 style="margin-top:0">Log a complaint or repair</h3>
+  <div class="grid3">
+    <div class="field"><label>Room</label><select id="cRoom"><option value="">Common area</option>${sortedRooms().map(r=>`<option value="${esc(r.id)}">${esc(r.id)}</option>`).join('')}</select></div>
+    <div class="field" style="grid-column:span 2"><label>Problem</label><input id="cIssue" placeholder="e.g. Fan not working, tap leaking"></div>
+  </div>
+  <button class="btn" onclick="addComplaint('c')">Add</button></div>
+  <div class="section"><h3 style="margin-top:0">Open (${openComplaints().length})</h3>${complaintTable(openComplaints(),'Nothing open 🎉')}</div>
+  <div class="section"><h3 style="margin-top:0">Recently fixed</h3>${complaintTable(done,'Nothing fixed yet')}</div>`;
+}
+
+// ---- Tenant details, rent history and printed agreement ----
+const ID_TYPES=['Aadhaar','PAN','Driving licence','Passport','Voter ID','College / office ID','Other'];
+function profileFields(t){
+  t=t||{};
+  return `<details class="more"${t.idNumber||t.address||t.guardianPhone?' open':''}><summary>More details: ID proof, address, parent contact</summary><div class="grid3" style="margin-top:8px">
+    <div class="field"><label>ID proof</label><select id="tIdType"><option value="">—</option>${ID_TYPES.map(x=>`<option ${t.idType===x?'selected':''}>${x}</option>`).join('')}</select></div>
+    <div class="field"><label>ID number</label><input id="tIdNumber" value="${esc(t.idNumber||'')}"></div>
+    <div class="field"><label>College / company</label><input id="tWork" value="${esc(t.work||'')}"></div>
+    <div class="field" style="grid-column:1/-1"><label>Home address</label><input id="tAddress" value="${esc(t.address||'')}"></div>
+    <div class="field"><label>Parent / guardian name</label><input id="tGuardian" value="${esc(t.guardianName||'')}"></div>
+    <div class="field"><label>Parent / guardian phone</label><input id="tGuardianPhone" type="tel" value="${esc(t.guardianPhone||'')}"></div>
+    <div class="field"><label>Notes</label><input id="tNotes" value="${esc(t.notes||'')}"></div>
+  </div></details>`;
+}
+function readProfileFields(){
+  const v=id=>{ const el=document.getElementById(id); return el?el.value.trim():''; };
+  return {idType:v('tIdType'), idNumber:v('tIdNumber'), work:v('tWork'), address:v('tAddress'), guardianName:v('tGuardian'), guardianPhone:v('tGuardianPhone'), notes:v('tNotes')};
+}
+function openTenant(id){ openSheet({kind:'tenant', id}); }
+function tenantDetailHTML(t){
+  const row=(k,v)=>v?`<tr><th style="width:40%">${k}</th><td>${v}</td></tr>`:'';
+  const months=[]; const startM=(rentStartOf(t)||month).slice(0,7);
+  for(let i=0;i<12;i++){ const m=addMonths(localYMD().slice(0,7),-i); if(m<startM) break; months.push(m); }
+  const label={paid:'<span class="badge paid">Paid</span>',partial:'<span class="badge unpaid">Part paid</span>',due:'<span class="badge unpaid">Not paid</span>',upcoming:'<span class="badge soon">Due later</span>',notyet:'',left:'<span class="badge vacant">Vacated</span>'};
+  return `<div class="modal-head"><h3>${esc(t.name)}</h3><button class="modal-close" onclick="closeSheet()" aria-label="Close">&times;</button></div>
+  <p class="msg" style="margin-top:-6px">Room ${esc(t.roomId)} · ${rupees(t.rent)} a month, due on the ${Number((rentStartOf(t)||'x-x-01').slice(8,10))||1}${t.vacateDate?` · <span style="color:var(--bad)">vacating ${fmtDate(t.vacateDate)}</span>`:''}</p>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+    ${t.phone?`<a class="sm linkbtn" href="tel:${esc(String(t.phone).replace(/[^0-9+]/g,''))}">📞 Call</a><button class="sm wa" onclick="chatTenant('${t.id}')">💬 WhatsApp</button>`:''}
+    <button class="sm" onclick="printAgreement('${t.id}')">🖨 Print agreement</button>
+    <button class="sm" onclick="closeSheet();editFromModal('${t.id}')">Edit</button>
+  </div>
+  <div class="wrap"><table>
+    ${row('Phone',telLink(t.phone))}${row('Joined',fmtDate(t.joinDate))}${row('Deposit',depositBadge(t))}
+    ${row('ID proof',esc([t.idType,t.idNumber].filter(Boolean).join(' · ')))}${row('College / company',esc(t.work))}${row('Home address',esc(t.address))}
+    ${row('Parent / guardian',[esc(t.guardianName), t.guardianPhone?telLink(t.guardianPhone):''].filter(Boolean).join(' · '))}${row('Notes',esc(t.notes))}
+  </table></div>
+  <h3 style="font-size:14px;margin:14px 0 6px">Rent history</h3>
+  <div class="wrap"><table><tr><th>Month</th><th>Status</th><th>Received</th><th>Paid by</th></tr>
+  ${months.map(m=>{ const s=rentStatus(t,m), p=paymentOf(t,m); return `<tr><td>${monthLabel(m)}</td><td>${label[s.st]}</td><td>${p?rupees(p.amount):'—'}</td><td>${p?esc([p.mode,p.date?fmtDay(p.date):''].filter(Boolean).join(', ')):''}</td></tr>`; }).join('')||'<tr><td colspan=4 class="vacant">No months yet</td></tr>'}
+  </table></div>`;
+}
+function printAgreement(id){
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  const c=pgConfig();
+  const rules=(c.rules||'').split('\n').map(x=>x.trim()).filter(Boolean);
+  const row=(k,v)=>`<tr><th>${k}</th><td>${esc(v||'')}</td></tr>`;
+  document.getElementById('printArea').innerHTML=`
+  <h1>${esc(c.name||'PG')}</h1>${c.address?`<p class="addr">${esc(c.address)}</p>`:''}
+  <h2>Tenant registration and stay agreement</h2>
+  <table>${row('Tenant name',t.name)}${row('Phone',t.phone)}${row('Room',t.roomId)}${row('Joining date',fmtDate(t.joinDate))}
+  ${row('Monthly rent',rupees(t.rent)+', due on the '+(Number((rentStartOf(t)||'x-x-01').slice(8,10))||1)+' of every month')}
+  ${row('Security deposit',Number(t.advanceAmount)?rupees(t.advanceAmount)+(t.advancePaid?' (received)':' (to be paid)'):'None')}
+  ${Number(t.advanceAmount)?row('Refundable on vacating',rupees(refundOf(t))):''}
+  ${row('ID proof',[t.idType,t.idNumber].filter(Boolean).join(' · '))}${row('College / company',t.work)}${row('Home address',t.address)}
+  ${row('Parent / guardian',[t.guardianName,t.guardianPhone].filter(Boolean).join(' · '))}</table>
+  ${rules.length?`<h3>House rules</h3><ol>${rules.map(r=>`<li>${esc(r)}</li>`).join('')}</ol>`:''}
+  <p>I have read and agree to the above terms and the house rules, and confirm the details given are correct.</p>
+  <div class="sign"><div>Tenant's signature</div><div>Owner / manager's signature</div></div>
+  <p class="msg">Date: ____________</p>`;
+  window.print();
+}
+
+// ---- Notice to all tenants ----
+function noticeHTML(){
+  return `<div class="modal-head"><h3>Notice to all tenants</h3><button class="modal-close" onclick="closeSheet()" aria-label="Close">&times;</button></div>
+  <p class="msg" style="margin-top:-6px">Type it once, then share it to your PG's WhatsApp group (or any chat).</p>
+  <textarea id="noticeText" rows="5" placeholder="e.g. Water supply will be off on Sunday 10 AM to 2 PM for tank cleaning."></textarea>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn" style="background:#25D366;color:#fff" onclick="shareNotice()">Share on WhatsApp</button><button class="sm" onclick="copyNotice()">Copy</button></div>`;
+}
+function noticeBody(){ const c=pgConfig(), x=document.getElementById('noticeText').value.trim(); return x ? '📢 Notice'+(c.name?' from '+c.name:'')+'\n\n'+x : ''; }
+function shareNotice(){ const text=noticeBody(); if(!text){ alert('Type the notice first.'); return; } window.open('https://wa.me/?text='+encodeURIComponent(text),'_blank'); }
+function copyNotice(){ const text=noticeBody(); if(text && navigator.clipboard) navigator.clipboard.writeText(text).then(()=>alert('Copied')).catch(()=>{}); }
 function floorOf(id){ return id.length===3 ? id[0] : id.slice(0,-2); }
 
 // ---- Deposits ----
@@ -616,16 +932,17 @@ function depositFields(prefix, t){
 // again to close. The open tile is remembered while you mark payments.
 let dashView=null;
 function openDash(v){ dashView = dashView===v ? null : v; render(); if(dashView){ const el=document.getElementById('dashPanel'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); } }
+function tenantName(t){ return `<span class="tname" onclick="openTenant('${t.id}')">${esc(t.name)}</span>`; }
 function byRoom(a,b){ return String(a.roomId).localeCompare(String(b.roomId),undefined,{numeric:true}); }
 function rentOrder(a,b){
-  const order={due:0,upcoming:1,paid:2,notyet:3,left:4};
+  const order={due:0,partial:0.5,upcoming:1,paid:2,notyet:3,left:4};
   const sa=rentStatus(a), sb=rentStatus(b);
   return (order[sa.st]-order[sb.st]) || sa.due.localeCompare(sb.due) || byRoom(a,b);
 }
 function tenantTable(list, cols, empty){
-  const H={name:'Name',room:'Room',phone:'Phone',rent:'Rent',status:'This month',pay:'',deposit:'Deposit',depbtn:'',vacate:'Vacating on',refund:'Refund',joined:'Joined'};
+  const H={name:'Name',room:'Room',phone:'Phone',rent:'Rent',got:'Received',status:'This month',pay:'',deposit:'Deposit',depbtn:'',vacate:'Vacating on',refund:'Refund',joined:'Joined'};
   const C={
-    name:t=>esc(t.name), room:t=>esc(t.roomId), phone:t=>telLink(t.phone), rent:t=>rupees(t.rent),
+    name:t=>tenantName(t), got:t=>{ const p=paymentOf(t); return p?rupees(p.amount)+(p.mode?` <span class="msg">${esc(p.mode)}</span>`:''):''; }, room:t=>esc(t.roomId), phone:t=>telLink(t.phone), rent:t=>rupees(t.rent),
     status:t=>statusBadge(t), pay:t=>payButton(t), deposit:t=>depositBadge(t), depbtn:t=>depositButton(t),
     vacate:t=>esc(t.vacateDate), refund:t=>refundText(t), joined:t=>esc(t.joinDate||'')
   };
@@ -648,7 +965,8 @@ function dashPanelHTML(d){
     occupied:['Everyone staying now', ()=>tenantTable(state.tenants.slice().sort(byRoom),['name','room','phone','rent','joined'],'No tenants yet')],
     vacant:  ['Rooms with free beds', ()=>roomTable(sortedRooms().filter(r=>vacantCount(r)>0),'No free beds right now')],
     rent:    [`Rent for ${monthName}`, ()=>`<p class="msg" style="margin-top:-6px">Rent is due once a month on each tenant's rent date. Tap <b>Mark paid</b> when they pay.</p>`+tenantTable(d.rentList.slice().sort(rentOrder),['name','room','phone','rent','status','pay'],'No rent this month')],
-    collected:[`Paid in ${monthName}`, ()=>tenantTable(state.tenants.filter(isPaid).sort(byRoom),['name','room','phone','rent','pay'],'No one has paid yet')],
+    collected:[`Received in ${monthName}`, ()=>tenantTable(state.tenants.filter(t=>paidAmount(t)>0).sort(byRoom),['name','room','phone','rent','got','status','pay'],'No one has paid yet')],
+    issues:  ['Open complaints', ()=>complaintTable(openComplaints(),'Nothing open 🎉')+'<p class="msg">Log new ones in the Issues tab.</p>'],
     pending: [`Not paid yet, ${monthName}`, ()=>tenantTable(d.pendingList.slice().sort(rentOrder),['name','room','phone','rent','status','pay'],'Everyone has paid 🎉')],
     deposit: ['Deposit not paid', ()=>tenantTable(d.advancePending.slice().sort(byRoom),['name','room','phone','deposit','depbtn'],'Everyone has paid their deposit 🎉')],
     held:    ['Deposits held', ()=>tenantTable(state.tenants.filter(t=>t.advancePaid).sort(byRoom),['name','room','deposit','depbtn'],'No deposits recorded')],
@@ -661,9 +979,11 @@ function dashboardHTML(){
   const occupied = state.tenants.length;
   const rentList = state.tenants.filter(owesThisMonth);
   const expected = rentList.reduce((s,t)=>s+Number(t.rent||0),0);
-  const collected = state.tenants.filter(isPaid).reduce((s,t)=>s+Number(t.rent||0),0);
+  const collected = collectedIn(month);
   const pendingList = state.tenants.filter(isUnpaid);
-  const pendingAmt = pendingList.reduce((s,t)=>s+Number(t.rent||0),0);
+  const pendingAmt = pendingList.reduce((s,t)=>s+balanceOf(t),0);
+  const spent = expensesIn(month).reduce((s,e)=>s+Number(e.amount||0),0);
+  const issues = openComplaints().length;
   const advancePending = state.tenants.filter(t=>!t.advancePaid && Number(t.advanceAmount)>0);
   const depositsHeld = state.tenants.filter(t=>t.advancePaid).reduce((s,t)=>s+Number(t.advanceAmount||0),0);
   const vacatingList = state.tenants.filter(t=>t.vacateDate).sort((a,b)=>a.vacateDate<b.vacateDate?-1:1);
@@ -683,6 +1003,8 @@ function dashboardHTML(){
     ${tile('deposit',advancePending.length,'Deposit not paid','warn')}
     ${tile('held',rupees(depositsHeld),'Deposits held')}
     ${tile('vacating',vacatingList.length,'Vacating','bad')}
+    <button class="card tile" onclick="goTab('money')"><div class="n" style="color:var(--${collected-spent>=0?'good':'bad'})">${rupees(collected-spent)}</div><div class="l">Profit · ${rupees(spent)} spent</div></button>
+    ${tile('issues',issues,'Open complaints',issues?'warn':'')}
   </div>
   ${dashPanelHTML({rentList,pendingList,advancePending,vacatingList,refundsDue})}`;
 }
@@ -716,11 +1038,13 @@ function tenantsHTML(){
     <div class="field"><label>Room</label><select id="tRoom">${roomOptionsHTML(editingId)||'<option value="">No vacant beds</option>'}</select></div>
     <div class="field"><label>Monthly rent (₹)</label><input type="number" id="tRent" value="${editing?editing.rent:''}"></div>
     ${depositFields('t', editing)}
+    <div style="grid-column:1/-1">${profileFields(editing)}</div>
     <div class="field" style="align-self:end"><button class="btn" onclick="saveTenant()">${editing?'Save changes':'Add tenant'}</button> ${editing?'<button class="sm" onclick="cancelEdit()">Cancel</button>':''}</div>
   </div></div>
-  <div class="section"><h3 style="margin-top:0">All tenants — ${month} status</h3>
+  <div class="section"><div class="modal-head"><h3 style="margin:0">All tenants — ${monthLabel(month)}</h3><button class="sm" onclick="openSheet({kind:'notice'})">📢 Notice to all</button></div>
+  <p class="msg" style="margin-top:0">Tap a name for their details, rent history and agreement.</p>
   <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Joined</th><th>Rent due on</th><th>Rent</th><th>This month</th><th>Deposit</th><th>Vacating on</th><th></th></tr>
-  ${state.tenants.map(t=>{return `<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.joinDate)}</td><td>${rentStartOf(t)?Number(rentStartOf(t).slice(8,10))+' of every month':'1st of every month'}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>${depositBadge(t)}</td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:140px"></td><td>${payButton(t)}${depositButton(t)}<button class="sm" onclick="startEdit('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`;}).join('') || '<tr><td colspan=10 class="vacant">No tenants yet</td></tr>'}
+  ${state.tenants.map(t=>{return `<tr${t.vacateDate?' class="vacating"':''}><td>${tenantName(t)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.joinDate)}</td><td>${rentStartOf(t)?Number(rentStartOf(t).slice(8,10))+' of every month':'1st of every month'}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>${depositBadge(t)}</td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:140px"></td><td>${payButton(t)}${depositButton(t)}<button class="sm" onclick="startEdit('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`;}).join('') || '<tr><td colspan=10 class="vacant">No tenants yet</td></tr>'}
   </table></div></div>`;
 }
 function searchHTML(){
@@ -757,9 +1081,20 @@ function cloudSetupHTML(){
   </div>`;
 }
 function settingsHTML(){
+  const c=pgConfig();
   return installHTML() + cloudSetupHTML() +
-  `<div class="section"><h3 style="margin-top:0">Rent reminder message</h3>
-  <p class="msg" style="margin-top:-6px">Sent on WhatsApp when you tap <b>Remind</b> next to a tenant who hasn't paid. These words get filled in: {name}, {amount}, {room}, {date}, {month}.</p>
+  `<div class="section"><h3 style="margin-top:0">PG details</h3>
+  <p class="msg" style="margin-top:-6px">Shown on rent receipts, reminders and the printed tenant agreement. Shared with your other phones.</p>
+  <div class="grid3">
+    <div class="field"><label>PG name</label><input id="pgName" value="${esc(c.name||'')}" placeholder="e.g. Sri Sai PG for Men"></div>
+    <div class="field"><label>UPI ID for rent</label><input id="pgUpi" value="${esc(c.upi||'')}" placeholder="e.g. 98xxxxxx10@ybl" autocapitalize="off"></div>
+    <div class="field" style="grid-column:1/-1"><label>Address</label><input id="pgAddress" value="${esc(c.address||'')}"></div>
+  </div>
+  <div class="field"><label>House rules (one per line, printed on the agreement)</label><textarea id="pgRules" rows="5" placeholder="Rent to be paid by the due date every month&#10;One month's notice before vacating&#10;Gate closes at 11 PM">${esc(c.rules||'')}</textarea></div>
+  <button class="btn" onclick="savePgConfig()">Save</button>
+  </div>
+  <div class="section"><h3 style="margin-top:0">Rent reminder message</h3>
+  <p class="msg" style="margin-top:-6px">Sent on WhatsApp when you tap <b>Remind</b> next to a tenant who hasn't paid. These words get filled in: {name}, {amount}, {room}, {date}, {month}, {upi}. If you set a UPI ID under PG details, it's added at the end automatically.</p>
   <textarea id="remText" rows="4" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px;font:inherit;font-size:13px">${esc(reminderTemplate())}</textarea>
   <button class="btn" style="margin-top:6px" onclick="saveReminderTemplate(document.getElementById('remText').value);alert('Saved')">Save</button>
   <button class="sm" onclick="saveReminderTemplate('');render()">Reset to default</button>
@@ -812,6 +1147,8 @@ function render(){
   else if(tab==='rooms') app.innerHTML=roomsHTML();
   else if(tab==='tenants') app.innerHTML=tenantsHTML();
   else if(tab==='settings') app.innerHTML=settingsHTML();
+  else if(tab==='money') app.innerHTML=moneyHTML();
+  else if(tab==='issues') app.innerHTML=issuesHTML();
   else app.innerHTML=searchHTML();
   const mp=document.getElementById('monthPick');
   if(mp) mp.onchange=()=>{month=mp.value;render();};
@@ -821,16 +1158,15 @@ function render(){
 }
 document.getElementById('tabs').addEventListener('click',e=>{
   const b=e.target.closest('button'); if(!b) return;
-  tab=b.dataset.t; editingId=null; modalRoomId=null; dashView=null; renderModal(); render();
+  goTab(b.dataset.t);
+});
+function goTab(t){ tab=t; editingId=null; modalRoomId=null; dashView=null; sheet=null; renderModal(); renderSheet(); render(); window.scrollTo(0,0); }
+document.getElementById('sheetOverlay').addEventListener('click',e=>{
+  if(e.target.id==='sheetOverlay') closeSheet();
 });
 document.getElementById('modalOverlay').addEventListener('click',e=>{
   if(e.target.id==='modalOverlay') closeModal();
 });
-function togglePaid(id){
-  const t=state.tenants.find(x=>x.id===id); if(!t) return;
-  t.payments[month]=!t.payments[month];
-  save(); render(); if(modalRoomId) renderModal();
-}
 function removeTenant(id){
   if(!confirm('Remove this tenant?')) return;
   state.tenants=state.tenants.filter(t=>t.id!==id);
@@ -870,10 +1206,11 @@ function saveTenant(){
   if(!name||!roomId||!rent){alert('Please fill name, room and rent');return;}
   if(editingId){
     const t=state.tenants.find(x=>x.id===editingId);
-    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount}); }
+    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount},readProfileFields()); }
     editingId=null;
   } else {
     createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount});
+    Object.assign(state.tenants[state.tenants.length-1], readProfileFields());
   }
   save(); render();
 }
@@ -885,8 +1222,11 @@ function roomModalHTML(id){
   return `<div class="modal-head"><h3>Room ${r.id} · ${r.type}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
   <p class="msg" style="margin-top:-6px">${occ.length}/${r.capacity} occupied${free>0?` · ${free} bed${free>1?'s':''} free`:''}</p>
   ${occ.length?`<div class="wrap"><table><tr><th>Name</th><th>Phone</th><th>Rent</th><th>Deposit</th><th>Vacating</th><th></th></tr>
-  ${occ.map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')} ${statusBadge(t)}</td><td>${depositBadge(t)}</td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:130px"></td><td>${payButton(t)}${depositButton(t)}<button class="sm" onclick="editFromModal('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`).join('')}
+  ${occ.map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${tenantName(t)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')} ${statusBadge(t)}</td><td>${depositBadge(t)}</td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:130px"></td><td>${payButton(t)}${depositButton(t)}<button class="sm" onclick="editFromModal('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`).join('')}
   </table></div>`:''}
+  ${(()=>{ const open=openComplaints().filter(c=>c.roomId===id); return `<details class="more" style="margin-top:10px"${open.length?' open':''}><summary>Complaints${open.length?' ('+open.length+' open)':''}</summary>
+    ${open.length?complaintTable(open,''):''}
+    <div style="display:flex;gap:6px;margin-top:6px"><input id="rIssue" placeholder="Log a problem in this room"><button class="sm pay" onclick="addComplaint('r','${r.id}')">Add</button></div></details>`; })()}
   ${free>0?`<div class="field" style="margin-top:10px"><label>Name</label><input id="mName"></div>
   <div class="field"><label>Phone</label><input id="mPhone"></div>
   <div class="field"><label>Join date</label><input type="date" id="mJoin" onchange="syncRentStart('mJoin','mRentStart')"></div>
@@ -904,7 +1244,7 @@ function renderModal(){
   if(modalRoomId){ dlg.innerHTML=roomModalHTML(modalRoomId); overlay.classList.add('show'); }
   else { overlay.classList.remove('show'); }
 }
-function editFromModal(id){ closeModal(); tab='tenants'; editingId=id; render(); }
+function editFromModal(id){ closeModal(); closeSheet(); tab='tenants'; editingId=id; render(); window.scrollTo(0,0); }
 function addTenantToRoom(roomId){
   const name=document.getElementById('mName').value.trim();
   const phone=document.getElementById('mPhone').value.trim();
