@@ -58,6 +58,7 @@ th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;le
 .paid{background:rgba(22,163,74,.15);color:var(--good)}
 .unpaid{background:rgba(220,38,38,.15);color:var(--bad)}
 .soon{background:rgba(217,119,6,.15);color:var(--warn)}
+button.sm.wa{background:#25D366;color:#fff;font-weight:600;white-space:nowrap}
 button.sm.pay{background:var(--good);color:#fff;font-weight:600;white-space:nowrap}
 .badge{white-space:nowrap}
 .vacant{color:var(--muted)}
@@ -197,7 +198,7 @@ function saveLocal(){
 // localStorage when it's swiped away from recent apps. Everything that matters
 // (the data, the sharing code, the deposit settings) is also kept in
 // IndexedDB and restored from there on startup if localStorage came back empty.
-const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules'];
+const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules','pgReminderText'];
 function idbOpen(){
   return new Promise((resolve,reject)=>{
     if(!window.indexedDB) return reject(new Error('no idb'));
@@ -525,8 +526,39 @@ function statusBadge(t){
 function payButton(t){
   const st=rentStatus(t).st;
   if(st==='paid') return `<button class="sm" onclick="togglePaid('${t.id}')">Undo paid</button>`;
-  if(st==='due'||st==='upcoming') return `<button class="sm pay" onclick="togglePaid('${t.id}')">✓ Mark paid</button>`;
+  if(st==='due'||st==='upcoming') return `<button class="sm pay" onclick="togglePaid('${t.id}')">✓ Mark paid</button>${remindButton(t)}`;
   return '';
+}
+
+// ---- Rent reminders (sent from your own WhatsApp) ----
+// "Remind" opens WhatsApp with the tenant's number and a ready message; you
+// just tap Send. Nothing is sent automatically.
+const REMINDER_KEY='pgReminderText';
+const DEFAULT_REMINDER='Hi {name}, this is a reminder from the PG that your rent of ₹{amount} for room {room} is due on {date}. Please pay at the earliest. Thank you.';
+function reminderTemplate(){ return localStorage.getItem(REMINDER_KEY) || DEFAULT_REMINDER; }
+function saveReminderTemplate(v){ v=String(v||'').trim(); if(v && v!==DEFAULT_REMINDER) localStorage.setItem(REMINDER_KEY,v); else localStorage.removeItem(REMINDER_KEY); backupSave(); }
+function waNumber(phone){
+  let d=String(phone||'').replace(/\D/g,'');
+  if(d.length===11 && d[0]==='0') d=d.slice(1);
+  if(d.length===10) d='91'+d; // Indian mobile without country code
+  return d.length>=11 ? d : '';
+}
+function reminderText(t){
+  const {due}=rentStatus(t);
+  const vals={name:t.name||'', amount:Number(t.rent||0).toLocaleString('en-IN'), room:t.roomId||'', date:fmtDay(due)+' '+due.slice(0,4), month:MONTHS[Number(month.slice(5,7))-1]+' '+month.slice(0,4)};
+  return reminderTemplate().replace(/\{(name|amount|room|date|month)\}/g,(m,k)=>vals[k]);
+}
+function remindButton(t){
+  const sent=t.reminded && t.reminded[month];
+  return `<button class="sm wa" onclick="remindRent('${t.id}')">💬 ${sent?'Remind again':'Remind'}</button>${sent?`<span class="msg" style="white-space:nowrap"> sent ${fmtDay(sent)}</span>`:''}`;
+}
+function remindRent(id){
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  const num=waNumber(t.phone);
+  if(!num){ alert('Add a phone number for '+t.name+' first (Tenants → Edit).'); return; }
+  window.open('https://wa.me/'+num+'?text='+encodeURIComponent(reminderText(t)),'_blank');
+  t.reminded=Object.assign({}, t.reminded, {[month]:localYMD()});
+  save(); render(); if(modalRoomId) renderModal();
 }
 function floorOf(id){ return id.length===3 ? id[0] : id.slice(0,-2); }
 
@@ -726,7 +758,13 @@ function cloudSetupHTML(){
 }
 function settingsHTML(){
   return installHTML() + cloudSetupHTML() +
-  `<div class="section"><h3 style="margin-top:0">Deposit</h3>
+  `<div class="section"><h3 style="margin-top:0">Rent reminder message</h3>
+  <p class="msg" style="margin-top:-6px">Sent on WhatsApp when you tap <b>Remind</b> next to a tenant who hasn't paid. These words get filled in: {name}, {amount}, {room}, {date}, {month}.</p>
+  <textarea id="remText" rows="4" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:8px;font:inherit;font-size:13px">${esc(reminderTemplate())}</textarea>
+  <button class="btn" style="margin-top:6px" onclick="saveReminderTemplate(document.getElementById('remText').value);alert('Saved')">Save</button>
+  <button class="sm" onclick="saveReminderTemplate('');render()">Reset to default</button>
+  </div>
+  <div class="section"><h3 style="margin-top:0">Deposit</h3>
   <p class="msg" style="margin-top:-6px">The usual deposit amount. It's filled in automatically when you add a tenant, and you can still change it for one person.</p>
   <div style="display:flex;gap:6px;max-width:320px"><input type="number" id="defDeposit" placeholder="e.g. 10000" value="${esc(defaultDeposit())}"><button class="btn" onclick="setDefaultDeposit(document.getElementById('defDeposit').value);alert('Saved')">Save</button></div>
   <p class="msg" style="margin-top:14px">Refund rules: deposit = amount given back when vacating. Separate with commas. Deposits not listed are refunded in full. Each tenant's refund can still be changed on their details.</p>
