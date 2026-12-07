@@ -185,6 +185,48 @@ function loadLocal(){
 }
 function saveLocal(){
   try{ localStorage.setItem(LOCAL_KEY, JSON.stringify(state)); }catch(e){ alert('Could not save — your browser storage may be full or in private mode.'); }
+  backupSave();
+}
+
+// ---- Second copy in IndexedDB ----
+// Some phones (battery savers, cleaner apps, some browsers) clear a web app's
+// localStorage when it's swiped away from recent apps. Everything that matters
+// (the data, the sharing code, the deposit settings) is also kept in
+// IndexedDB and restored from there on startup if localStorage came back empty.
+const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules'];
+function idbOpen(){
+  return new Promise((resolve,reject)=>{
+    if(!window.indexedDB) return reject(new Error('no idb'));
+    const req=indexedDB.open('pg-manager',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('kv');
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+}
+let backupTimer=null;
+function backupSave(){
+  clearTimeout(backupTimer);
+  backupTimer=setTimeout(async()=>{
+    try{
+      const db=await idbOpen();
+      const tx=db.transaction('kv','readwrite'); const st=tx.objectStore('kv');
+      BACKUP_KEYS.forEach(k=>{ const v=localStorage.getItem(k); if(v===null) st.delete(k); else st.put(v,k); });
+      tx.oncomplete=()=>db.close();
+    }catch(e){}
+  },150);
+}
+async function restoreFromBackup(){
+  try{
+    const db=await idbOpen();
+    const vals=await new Promise((resolve)=>{
+      const tx=db.transaction('kv','readonly'); const st=tx.objectStore('kv'); const out={};
+      BACKUP_KEYS.forEach(k=>{ const r=st.get(k); r.onsuccess=()=>{ if(r.result!==undefined) out[k]=r.result; }; });
+      tx.oncomplete=()=>{ db.close(); resolve(out); };
+      tx.onerror=()=>{ db.close(); resolve({}); };
+    });
+    // Only fill in what localStorage lost; never overwrite what it still has.
+    BACKUP_KEYS.forEach(k=>{ if(localStorage.getItem(k)===null && vals[k]!==undefined) localStorage.setItem(k, vals[k]); });
+  }catch(e){}
 }
 // Call after every change. Works out which records changed or were removed
 // since the last save, stamps them, then saves locally and queues a sync.
@@ -342,6 +384,7 @@ function connectWithCode(raw){
   const code=normalizeCode(raw);
   if(code.length<12){ alert('Please enter the full access code (it is 20 letters and numbers).'); return false; }
   localStorage.setItem(CODE_KEY, code);
+  backupSave();
   localStorage.setItem(UNSYNCED_KEY,'1');
   cloudConfigured=isCloudConfigured();
   render(); setSyncBadge('syncing'); syncNow(); startPolling();
@@ -351,13 +394,27 @@ function startNewShared(){
   if(!confirm('Start sharing this phone\'s data? You\'ll get a code to type into other phones.')) return;
   connectWithCode(genAccessCode());
 }
+function joinLink(){ return location.origin+location.pathname.replace(/index\.html$/,'')+'#join='+encodeURIComponent(accessCode()); }
+function shareJoinLink(){
+  const url=joinLink(), text='Open this link to see the same PG Manager data on your phone:';
+  if(navigator.share) navigator.share({title:'PG Manager',text,url}).catch(()=>{});
+  else if(navigator.clipboard) navigator.clipboard.writeText(url).then(()=>alert('Link copied. Send it to the other phone.')).catch(()=>{});
+}
+// Opening a "#join=CODE" link connects this phone to that shared data.
+function joinFromLink(){
+  const m=location.hash.match(/join=([a-z0-9]+)/i); if(!m) return;
+  history.replaceState(null,'',location.pathname+location.search);
+  const code=normalizeCode(decodeURIComponent(m[1]));
+  if(accessCode()===code) return;
+  if(confirm('Connect this phone to the shared PG Manager data? Anything on this phone is kept and merged in.')) connectWithCode(code);
+}
 function copyCode(){
   const c=accessCode();
   if(navigator.clipboard) navigator.clipboard.writeText(c).then(()=>alert('Code copied. Send it to the other phone (e.g. on WhatsApp).')).catch(()=>{});
 }
 function disconnectCloud(){
   if(!confirm('Stop syncing this phone? Your data here stays, but it will no longer update other phones or receive their changes.')) return;
-  localStorage.removeItem(CODE_KEY); localStorage.removeItem(UNSYNCED_KEY);
+  localStorage.removeItem(CODE_KEY); localStorage.removeItem(UNSYNCED_KEY); backupSave();
   cloudConfigured=false; remoteVersion=null; clearInterval(pollTimer); setSyncBadge(null); render();
 }
 
@@ -421,6 +478,7 @@ function initApp(){
       if(hadController) document.getElementById('updateBar').classList.remove('hide');
     });
   }
+  joinFromLink();
 }
 
 function occupantsOf(roomId, excludeId){ return state.tenants.filter(t=>t.roomId===roomId && t.id!==excludeId); }
@@ -474,7 +532,7 @@ function floorOf(id){ return id.length===3 ? id[0] : id.slice(0,-2); }
 // know who to refund when they vacate.
 const DEPOSIT_KEY='pgDefaultDeposit';
 function defaultDeposit(){ return localStorage.getItem(DEPOSIT_KEY)||''; }
-function setDefaultDeposit(v){ v=String(v||'').trim(); if(v) localStorage.setItem(DEPOSIT_KEY,v); else localStorage.removeItem(DEPOSIT_KEY); }
+function setDefaultDeposit(v){ v=String(v||'').trim(); if(v) localStorage.setItem(DEPOSIT_KEY,v); else localStorage.removeItem(DEPOSIT_KEY); backupSave(); }
 // Refund rules: deposit amount -> amount given back on vacating.
 // Amounts not listed are refunded in full. Editable in Settings.
 const REFUND_KEY='pgRefundRules', DEFAULT_REFUND_RULES='5000=3000, 8000=5000';
@@ -487,7 +545,7 @@ function refundRules(){
   });
   return out;
 }
-function saveRefundRules(text){ localStorage.setItem(REFUND_KEY, String(text||'').trim()); }
+function saveRefundRules(text){ localStorage.setItem(REFUND_KEY, String(text||'').trim()); backupSave(); }
 function suggestedRefund(deposit){ deposit=Number(deposit||0); const r=refundRules(); return r[deposit]!==undefined ? r[deposit] : deposit; }
 function refundOf(t){ return (t.refundAmount!==undefined && t.refundAmount!=='') ? Number(t.refundAmount) : suggestedRefund(t.advanceAmount); }
 function syncRefund(prefix){
@@ -618,6 +676,8 @@ function cloudSetupHTML(){
     return `<div class="section"><h3 style="margin-top:0">Share with other phones</h3>
     <p class="msg" style="margin-top:-6px">This phone is sharing its data. To show the same rooms, tenants and rent on another phone, open PG Manager there, go to Settings → "Share with other phones", and type this code under <b>I have a code</b>. Changes made with no internet are kept on the phone and merged in when it's back online.</p>
     <div class="field"><label>Access code</label><div style="display:flex;gap:6px"><input readonly value="${esc(code)}" onclick="this.select()" style="font-family:monospace;font-size:15px"><button class="sm" onclick="copyCode()">Copy</button></div></div>
+    <button class="btn" onclick="shareJoinLink()">Send join link</button>
+    <p class="msg" style="margin-top:4px">The other phone just opens the link and taps OK. If a phone ever asks for the code again, open the link once more.</p>
     <p class="msg">Treat this code like a password: anyone who has it can see and change this data.</p>
     <button class="sm danger" onclick="disconnectCloud()">Stop sharing on this phone</button>
     </div>`;
@@ -873,7 +933,7 @@ function quickFilter(kind){
     renderSearchResults([], tenants, 'No one has given notice.');
   }
 }
-initApp();
+restoreFromBackup().finally(initApp);
 </script>
 </body>
 </html>
