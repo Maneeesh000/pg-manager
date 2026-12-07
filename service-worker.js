@@ -1,5 +1,5 @@
 // Bump this whenever the app shell changes, so phones pick up the new version.
-const VERSION = 'v10';
+const VERSION = 'v11';
 const SHELL_CACHE = 'pg-manager-shell-' + VERSION;
 const SHELL = [
   './', './index.html', './manifest.json',

@@ -808,7 +808,8 @@ function issuesHTML(){
 const ID_TYPES=['Aadhaar','PAN','Driving licence','Passport','Voter ID','College / office ID','Other'];
 function profileFields(t){
   t=t||{};
-  return `<details class="more"${t.idNumber||t.address||t.guardianPhone?' open':''}><summary>More details: ID proof, address, parent contact</summary><div class="grid3" style="margin-top:8px">
+  return `<details class="more"${t.idNumber||t.address||t.guardianPhone?' open':''}><summary>📎 Aadhaar photo, ID proof, address, parent contact</summary><div class="grid3" style="margin-top:8px">
+    <div class="field" style="grid-column:1/-1"><label>Aadhaar / ID photo</label><input type="file" accept="image/*" id="tIdPhoto"><p class="msg" style="margin-top:2px">🔒 Encrypted and kept on this phone only. ${t.id?'Choosing a new photo replaces the old one. ':''}You can also view it by tapping the tenant.</p></div>
     <div class="field"><label>ID proof</label><select id="tIdType"><option value="">—</option>${ID_TYPES.map(x=>`<option ${t.idType===x?'selected':''}>${x}</option>`).join('')}</select></div>
     <div class="field"><label>ID number</label><input id="tIdNumber" value="${esc(t.idNumber||'')}"></div>
     <div class="field"><label>College / company</label><input id="tWork" value="${esc(t.work||'')}"></div>
@@ -1277,15 +1278,19 @@ function saveTenant(){
   const refundRaw=document.getElementById('tRefund').value;
   const refundAmount=refundRaw===''?suggestedRefund(advanceAmount):Number(refundRaw);
   if(!name||!roomId||!rent){alert('Please fill name, room and rent');return;}
+  const photoEl=document.getElementById('tIdPhoto'); const photo=photoEl&&photoEl.files[0];
+  let savedId;
   if(editingId){
     const t=state.tenants.find(x=>x.id===editingId);
-    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount},readProfileFields()); }
+    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount},readProfileFields()); savedId=t.id; }
     editingId=null;
   } else {
     createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount});
-    Object.assign(state.tenants[state.tenants.length-1], readProfileFields());
+    const nt=state.tenants[state.tenants.length-1];
+    Object.assign(nt, readProfileFields()); savedId=nt.id;
   }
   save(); render();
+  if(photo && savedId) saveIdPhoto(savedId, photo);
 }
 function roomModalHTML(id){
   const r=state.rooms.find(x=>x.id===id);
@@ -1306,6 +1311,7 @@ function roomModalHTML(id){
   <div class="field"><label>Rent due monthly from</label><input type="date" id="mRentStart" data-auto="1" oninput="this.dataset.auto=''"></div>
   <div class="field"><label>Monthly rent (₹)</label><input type="number" id="mRent"></div>
   ${depositFields('m', null)}
+  <div class="field"><label>📎 Aadhaar / ID photo (optional)</label><input type="file" accept="image/*" id="mIdPhoto"><p class="msg" style="margin-top:2px">🔒 Encrypted and kept on this phone only.</p></div>
   <button class="btn" onclick="addTenantToRoom('${r.id}')">Add tenant to ${r.id}</button>`
   :'<p class="msg">This room is full.</p>'}`;
 }
@@ -1329,8 +1335,11 @@ function addTenantToRoom(roomId){
   const refundRaw=document.getElementById('mRefund').value;
   const refundAmount=refundRaw===''?suggestedRefund(advanceAmount):Number(refundRaw);
   if(!name||!rent){alert('Please fill name and rent');return;}
+  const photoEl=document.getElementById('mIdPhoto'); const photo=photoEl&&photoEl.files[0];
   createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount});
+  const nt=state.tenants[state.tenants.length-1];
   save(); render(); renderModal();
+  if(photo) saveIdPhoto(nt.id, photo);
 }
 function changeRoomType(id,type){
   const r=state.rooms.find(x=>x.id===id); if(!r) return;
