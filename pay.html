@@ -25,6 +25,7 @@ button.main{display:block;width:100%;background:var(--accent);color:#fff;border:
 .row button{border:none;border-radius:8px;padding:0 14px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
 .qrbox{margin-top:18px;border-top:1px solid var(--border);padding-top:12px}
 .qrbox summary{cursor:pointer;color:var(--accent);font-size:14px;font-weight:600}
+a.paybtn{display:block;background:var(--good);color:#fff;text-decoration:none;font-weight:700;font-size:16px;padding:14px;border-radius:12px}
 .small{font-size:12px;color:var(--muted);margin-top:14px;line-height:1.5}
 </style>
 <script src="qrcode.js"></script>
@@ -51,6 +52,8 @@ button.main{display:block;width:100%;background:var(--accent);color:#fff;border:
   // UPI apps cap payments to a personal UPI ID made by scanning a QR from the
   // gallery (about ₹2,000), so paying to the UPI ID or mobile number comes
   // first, and the QR is only for small amounts or a second phone.
+  const biz=q.get('biz')==='1';
+  if(biz){ payBusiness(); return; }
   const mobile=(pa.match(/^(?:\+?91)?([6-9]\d{9})@/)||[])[1]||'';
   c.innerHTML=`<h1>${esc(pn)}</h1><p class="note">${esc(tn)}</p>
     ${amt?`<div class="amt">${amt}</div>`:''}
@@ -67,11 +70,7 @@ button.main{display:block;width:100%;background:var(--accent);color:#fff;border:
     </details>`;
 
   // Draw the QR on a canvas, with a white border so every app can read it.
-  const qr=qrcode(0,'M'); qr.addData(upi); qr.make();
-  const n=qr.getModuleCount(), cell=8, margin=4*cell, size=n*cell+2*margin;
-  const cv=document.getElementById('qr'); cv.width=size; cv.height=size;
-  const g=cv.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,size,size); g.fillStyle='#000';
-  for(let r=0;r<n;r++) for(let col=0;col<n;col++) if(qr.isDark(r,col)) g.fillRect(margin+col*cell, margin+r*cell, cell, cell);
+  const cv=drawQR(upi);
 
   // Save: share the image where the phone allows it (lets the tenant save it
   // to Photos), otherwise download it.
@@ -87,9 +86,38 @@ button.main{display:block;width:100%;background:var(--accent);color:#fff;border:
       setTimeout(()=>URL.revokeObjectURL(url),2000);
     },'image/png');
   };
-  c.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>{
-    if(navigator.clipboard) navigator.clipboard.writeText(b.dataset.copy).then(()=>{ b.textContent='Copied'; setTimeout(()=>b.textContent='Copy',1500); });
-  });
+  wireCopy();
+
+  // Business (merchant) UPI ID: UPI apps accept a one-tap payment with the
+  // amount filled in, and a QR of any amount, so those come first.
+  function payBusiness(){
+    const link='upi://pay?pa='+pa+'&pn='+encodeURIComponent(pn)+(amount?'&am='+amount:'')+'&cu=INR&tn='+encodeURIComponent(tn);
+    c.innerHTML=`<h1>${esc(pn)}</h1><p class="note">${esc(tn)}</p>
+      ${amt?`<div class="amt">${amt}</div>`:''}
+      <a class="paybtn" href="${esc(link)}">Open my UPI app${amt?' and pay '+amt:''}</a>
+      <p class="small" style="margin-top:8px">Opens GPay, PhonePe, Paytm or your bank's app with everything filled in.</p>
+      <div class="qr" style="margin-top:10px"><canvas id="qr"></canvas></div>
+      <p class="scan">Or scan this QR with any UPI app</p>
+      <div class="lbl">UPI ID</div>
+      <div class="row"><input readonly value="${esc(pa)}" onclick="this.select()"><button data-copy="${esc(pa)}">Copy</button></div>
+      ${amt?`<div class="lbl">Amount</div><div class="row"><input readonly value="${amount}" onclick="this.select()"><button data-copy="${amount}">Copy</button></div>`:''}
+      <p class="small">After paying, send the screenshot to the PG owner on WhatsApp.</p>`;
+    drawQR(link);
+    wireCopy();
+  }
+  function drawQR(data){
+    const qr=qrcode(0,'M'); qr.addData(data); qr.make();
+    const n=qr.getModuleCount(), cell=8, margin=4*cell, size=n*cell+2*margin;
+    const cv=document.getElementById('qr'); cv.width=size; cv.height=size;
+    const g=cv.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,size,size); g.fillStyle='#000';
+    for(let r=0;r<n;r++) for(let col=0;col<n;col++) if(qr.isDark(r,col)) g.fillRect(margin+col*cell, margin+r*cell, cell, cell);
+    return cv;
+  }
+  function wireCopy(){
+    c.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>{
+      if(navigator.clipboard) navigator.clipboard.writeText(b.dataset.copy).then(()=>{ b.textContent='Copied'; setTimeout(()=>b.textContent='Copy',1500); });
+    });
+  }
 })();
 </script>
 </body>
