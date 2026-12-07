@@ -1,5 +1,5 @@
 // Bump this whenever the app shell changes, so phones pick up the new version.
-const VERSION = 'v15';
+const VERSION = 'v16';
 const SHELL_CACHE = 'pg-manager-shell-' + VERSION;
 const SHELL = [
   './', './index.html', './manifest.json',
@@ -48,6 +48,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   // Leave cross-origin requests (the sync database) to the network.
   if (url.origin !== self.location.origin) return;
+  // The pay page tenants open must always be the latest version, never a
+  // cached copy, so leave it (and its QR library) to the network.
+  if (/\/(pay\.html|qrcode\.js)$/.test(url.pathname)) return;
   // The UPI pay page sent to tenants is its own page, not the app.
   const key = req.mode === 'navigate' && !url.pathname.endsWith('/pay.html') ? './index.html' : req;
   event.respondWith(staleWhileRevalidate(event, key));
