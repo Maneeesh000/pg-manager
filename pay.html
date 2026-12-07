@@ -18,11 +18,13 @@ h1{font-size:17px;margin:0 0 2px}
 .qr canvas{display:block;width:230px;height:230px;image-rendering:pixelated}
 .scan{font-size:13px;margin:8px 0 12px;color:var(--muted)}
 button.main{display:block;width:100%;background:var(--accent);color:#fff;border:none;font-weight:700;font-size:15px;padding:13px;border-radius:12px;cursor:pointer}
-.steps{text-align:left;font-size:13px;line-height:1.55;margin:12px 0 4px;padding-left:20px}
+.steps{text-align:left;font-size:14px;line-height:1.6;margin:4px 0 4px;padding-left:20px}
 .lbl{font-size:12px;color:var(--muted);text-align:left;margin-top:14px}
 .row{display:flex;gap:6px;margin-top:4px}
 .row input{flex:1;min-width:0;font-family:monospace;font-size:14px;padding:9px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text)}
 .row button{border:none;border-radius:8px;padding:0 14px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
+.qrbox{margin-top:18px;border-top:1px solid var(--border);padding-top:12px}
+.qrbox summary{cursor:pointer;color:var(--accent);font-size:14px;font-weight:600}
 .small{font-size:12px;color:var(--muted);margin-top:14px;line-height:1.5}
 </style>
 <script src="qrcode.js"></script>
@@ -46,16 +48,23 @@ button.main{display:block;width:100%;background:var(--accent);color:#fff;border:
   // amount shown here instead.
   const upi='upi://pay?pa='+pa+'&pn='+encodeURIComponent(pn)+'&cu=INR';
   const amt=amount ? '₹'+Number(amount).toLocaleString('en-IN') : '';
+  // UPI apps cap payments to a personal UPI ID made by scanning a QR from the
+  // gallery (about ₹2,000), so paying to the UPI ID or mobile number comes
+  // first, and the QR is only for small amounts or a second phone.
+  const mobile=(pa.match(/^(?:\+?91)?([6-9]\d{9})@/)||[])[1]||'';
   c.innerHTML=`<h1>${esc(pn)}</h1><p class="note">${esc(tn)}</p>
     ${amt?`<div class="amt">${amt}</div>`:''}
-    <div class="qr"><canvas id="qr"></canvas></div>
-    <p class="scan">Scan with GPay, PhonePe, Paytm or any UPI app</p>
-    <button class="main" id="save">⬇ Save QR to gallery</button>
-    <ol class="steps"><li>Save the QR above.</li><li>Open your UPI app and tap <b>Scan</b>.</li><li>Tap the <b>gallery / photo</b> icon and pick the saved QR.</li>${amt?`<li>Type the amount <b>${amt}</b> and pay.</li>`:'<li>Type your rent amount and pay.</li>'}</ol>
-    <div class="lbl">Or pay to this UPI ID</div>
+    <ol class="steps"><li>Open GPay, PhonePe, Paytm or any UPI app.</li><li>Tap <b>Pay UPI ID / number</b> (or <b>To mobile number</b>).</li><li>Paste the ${mobile?'UPI ID or number':'UPI ID'} below.</li><li>Type ${amt?'<b>'+amt+'</b>':'your rent amount'} and pay.</li></ol>
+    <div class="lbl">UPI ID</div>
     <div class="row"><input readonly value="${esc(pa)}" onclick="this.select()"><button data-copy="${esc(pa)}">Copy</button></div>
+    ${mobile?`<div class="lbl">Or mobile number</div><div class="row"><input readonly value="${mobile}" onclick="this.select()"><button data-copy="${mobile}">Copy</button></div>`:''}
     ${amt?`<div class="lbl">Amount</div><div class="row"><input readonly value="${amount}" onclick="this.select()"><button data-copy="${amount}">Copy</button></div>`:''}
-    <p class="small">After paying, send the screenshot to the PG owner on WhatsApp.</p>`;
+    <p class="small">After paying, send the screenshot to the PG owner on WhatsApp.</p>
+    <details class="qrbox"><summary>Pay by QR instead (up to ₹2,000)</summary>
+      <p class="small" style="margin-top:6px">UPI apps allow only about ₹2,000 when a QR is picked from the gallery. Scanning it with another phone's camera works for any amount.</p>
+      <div class="qr"><canvas id="qr"></canvas></div>
+      <button class="main" id="save" style="margin-top:10px">⬇ Save QR to gallery</button>
+    </details>`;
 
   // Draw the QR on a canvas, with a white border so every app can read it.
   const qr=qrcode(0,'M'); qr.addData(upi); qr.make();
