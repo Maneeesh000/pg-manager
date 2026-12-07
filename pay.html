@@ -23,7 +23,6 @@ button.main{display:block;width:100%;background:var(--accent);color:#fff;border:
 .row{display:flex;gap:6px;margin-top:4px}
 .row input{flex:1;min-width:0;font-family:monospace;font-size:14px;padding:9px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text)}
 .row button{border:none;border-radius:8px;padding:0 14px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
-a.alt{display:block;margin-top:16px;font-size:13px;color:var(--accent);text-decoration:none;border:1px solid var(--border);border-radius:10px;padding:10px}
 .small{font-size:12px;color:var(--muted);margin-top:14px;line-height:1.5}
 </style>
 <script src="qrcode.js"></script>
@@ -31,10 +30,9 @@ a.alt{display:block;margin-top:16px;font-size:13px;color:var(--accent);text-deco
 <body>
 <div class="card" id="c"></div>
 <script>
-// Rent payment page linked from the reminder message. UPI apps often decline
-// payments to a personal UPI ID when they're opened from a link, so the main
-// way to pay is the QR code (scan it, or save it and pick it from the gallery
-// in the UPI app), or paying to the UPI ID by hand. Nothing is stored.
+// Rent payment page linked from the reminder message. The tenant scans the QR
+// (or saves it and picks it from the gallery in their UPI app), or pays to the
+// UPI ID by hand, and types the amount shown. Nothing is stored.
 (function(){
   const q=new URLSearchParams(location.search);
   const pa=(q.get('pa')||'').trim(), pn=q.get('pn')||'PG', am=q.get('am')||'', tn=q.get('tn')||'Rent';
@@ -42,20 +40,22 @@ a.alt{display:block;margin-top:16px;font-size:13px;color:var(--accent);text-deco
   const c=document.getElementById('c');
   if(!/^[\w.\-]+@[\w.\-]+$/.test(pa)){ c.innerHTML='<h1>This payment link is incomplete</h1><p class="note">Please ask your PG owner for their UPI ID.</p>'; return; }
   const amount=Number(am)>0 ? String(Math.round(Number(am))) : '';
-  // Spaces as %20 and the UPI ID left as it is: some UPI apps misread '+' or '%40'.
-  const upi='upi://pay?pa='+pa+'&pn='+encodeURIComponent(pn)+(amount?'&am='+amount:'')+'&cu=INR&tn='+encodeURIComponent(tn);
+  // A plain QR with only the UPI ID and name, like the one printed on a shop
+  // counter. UPI apps decline payments to a personal UPI ID when the amount
+  // and note come pre-filled (from a link or a QR), so the tenant types the
+  // amount shown here instead.
+  const upi='upi://pay?pa='+pa+'&pn='+encodeURIComponent(pn)+'&cu=INR';
   const amt=amount ? '₹'+Number(amount).toLocaleString('en-IN') : '';
   c.innerHTML=`<h1>${esc(pn)}</h1><p class="note">${esc(tn)}</p>
     ${amt?`<div class="amt">${amt}</div>`:''}
     <div class="qr"><canvas id="qr"></canvas></div>
-    <p class="scan">Scan with GPay, PhonePe, Paytm or any UPI app${amt?' (amount filled in)':''}</p>
+    <p class="scan">Scan with GPay, PhonePe, Paytm or any UPI app</p>
     <button class="main" id="save">⬇ Save QR to gallery</button>
-    <ol class="steps"><li>Save the QR above.</li><li>Open your UPI app and tap <b>Scan</b>.</li><li>Tap the <b>gallery / photo</b> icon and pick the saved QR.</li></ol>
+    <ol class="steps"><li>Save the QR above.</li><li>Open your UPI app and tap <b>Scan</b>.</li><li>Tap the <b>gallery / photo</b> icon and pick the saved QR.</li>${amt?`<li>Type the amount <b>${amt}</b> and pay.</li>`:'<li>Type your rent amount and pay.</li>'}</ol>
     <div class="lbl">Or pay to this UPI ID</div>
     <div class="row"><input readonly value="${esc(pa)}" onclick="this.select()"><button data-copy="${esc(pa)}">Copy</button></div>
     ${amt?`<div class="lbl">Amount</div><div class="row"><input readonly value="${amount}" onclick="this.select()"><button data-copy="${amount}">Copy</button></div>`:''}
-    <a class="alt" href="${esc(upi)}">Try opening my UPI app directly</a>
-    <p class="small">Some apps decline payments opened this way. If that happens, use the QR or the UPI ID.<br>After paying, send the screenshot to the PG owner on WhatsApp.</p>`;
+    <p class="small">After paying, send the screenshot to the PG owner on WhatsApp.</p>`;
 
   // Draw the QR on a canvas, with a white border so every app can read it.
   const qr=qrcode(0,'M'); qr.addData(upi); qr.make();
