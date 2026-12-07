@@ -233,8 +233,8 @@ const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgR
 function idbOpen(){
   return new Promise((resolve,reject)=>{
     if(!window.indexedDB) return reject(new Error('no idb'));
-    const req=indexedDB.open('pg-manager',1);
-    req.onupgradeneeded=()=>req.result.createObjectStore('kv');
+    const req=indexedDB.open('pg-manager',2);
+    req.onupgradeneeded=()=>{ const db=req.result; ['kv','files'].forEach(n=>{ if(!db.objectStoreNames.contains(n)) db.createObjectStore(n); }); };
     req.onsuccess=()=>resolve(req.result);
     req.onerror=()=>reject(req.error);
   });
@@ -641,7 +641,7 @@ function renderSheet(){
     else if(sheet.kind==='notice') html=noticeHTML();
     else sheet=null;
   }
-  if(sheet){ dlg.innerHTML=html; overlay.classList.add('show'); }
+  if(sheet){ dlg.innerHTML=html; overlay.classList.add('show'); if(sheet.kind==='tenant') loadIdPhotoBox(sheet.id); }
   else overlay.classList.remove('show');
 }
 function refreshAll(){ render(); if(modalRoomId) renderModal(); if(sheet) renderSheet(); }
@@ -840,10 +840,82 @@ function tenantDetailHTML(t){
     ${row('ID proof',esc([t.idType,t.idNumber].filter(Boolean).join(' · ')))}${row('College / company',esc(t.work))}${row('Home address',esc(t.address))}
     ${row('Parent / guardian',[esc(t.guardianName), t.guardianPhone?telLink(t.guardianPhone):''].filter(Boolean).join(' · '))}${row('Notes',esc(t.notes))}
   </table></div>
+  <h3 style="font-size:14px;margin:14px 0 6px">Aadhaar / ID photo</h3>
+  <div id="idPhotoBox" class="msg">Loading…</div>
   <h3 style="font-size:14px;margin:14px 0 6px">Rent history</h3>
   <div class="wrap"><table><tr><th>Month</th><th>Status</th><th>Received</th><th>Paid by</th></tr>
   ${months.map(m=>{ const s=rentStatus(t,m), p=paymentOf(t,m); return `<tr><td>${monthLabel(m)}</td><td>${label[s.st]}</td><td>${p?rupees(p.amount):'—'}</td><td>${p?esc([p.mode,p.date?fmtDay(p.date):''].filter(Boolean).join(', ')):''}</td></tr>`; }).join('')||'<tr><td colspan=4 class="vacant">No months yet</td></tr>'}
   </table></div>`;
+}
+// ---- Aadhaar / ID photos: kept only on this phone, encrypted ----
+// The photo is shrunk, then encrypted with AES-256-GCM using a key that is
+// created on this phone and can't be exported or read by any code (not even
+// this app's). Only the encrypted bytes are stored, in this phone's
+// IndexedDB. Photos are never uploaded, synced, or shared.
+function idbReq(store, mode, fn){
+  return idbOpen().then(db=>new Promise((resolve,reject)=>{
+    const tx=db.transaction(store,mode); const r=fn(tx.objectStore(store));
+    tx.oncomplete=()=>{ db.close(); resolve(r&&r.result); };
+    tx.onerror=()=>{ db.close(); reject(tx.error); };
+  }));
+}
+async function fileKey(){
+  let k=await idbReq('kv','readonly',st=>st.get('idPhotoKey'));
+  if(!k){
+    k=await crypto.subtle.generateKey({name:'AES-GCM',length:256}, false, ['encrypt','decrypt']);
+    await idbReq('kv','readwrite',st=>st.put(k,'idPhotoKey'));
+  }
+  return k;
+}
+function shrinkImage(file, maxSide){
+  return new Promise((resolve,reject)=>{
+    const url=URL.createObjectURL(file), img=new Image();
+    img.onload=()=>{
+      const sc=Math.min(1, maxSide/Math.max(img.width,img.height));
+      const c=document.createElement('canvas'); c.width=Math.round(img.width*sc); c.height=Math.round(img.height*sc);
+      c.getContext('2d').drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(url);
+      c.toBlob(b=>b?resolve(b):reject(new Error('could not read photo')),'image/jpeg',0.82);
+    };
+    img.onerror=()=>{ URL.revokeObjectURL(url); reject(new Error('That file is not a photo.')); };
+    img.src=url;
+  });
+}
+async function saveIdPhoto(tenantId, file){
+  if(!file) return;
+  try{
+    const blob=await shrinkImage(file, 1600);
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const data=await crypto.subtle.encrypt({name:'AES-GCM',iv}, await fileKey(), await blob.arrayBuffer());
+    await idbReq('files','readwrite',st=>st.put({iv, data, type:'image/jpeg', added:localYMD()}, 'id:'+tenantId));
+    loadIdPhotoBox(tenantId);
+  }catch(e){ alert('Could not save the photo: '+(e.message||e)); }
+}
+async function readIdPhoto(tenantId){
+  const rec=await idbReq('files','readonly',st=>st.get('id:'+tenantId));
+  if(!rec) return null;
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:rec.iv}, await fileKey(), rec.data);
+  return {url:URL.createObjectURL(new Blob([plain],{type:rec.type})), added:rec.added};
+}
+let idPhotoUrl=null;
+async function loadIdPhotoBox(tenantId){
+  const box=document.getElementById('idPhotoBox'); if(!box) return;
+  if(idPhotoUrl){ URL.revokeObjectURL(idPhotoUrl); idPhotoUrl=null; }
+  let ph=null; try{ ph=await readIdPhoto(tenantId); }catch(e){}
+  const input=`<input type="file" accept="image/*" id="idPhotoInput" style="display:none" onchange="saveIdPhoto('${tenantId}', this.files[0])">`;
+  if(ph){
+    idPhotoUrl=ph.url;
+    box.innerHTML=`<img src="${ph.url}" alt="ID photo" style="max-width:100%;border-radius:8px;border:1px solid var(--border);display:block;margin-bottom:6px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="sm" onclick="document.getElementById('idPhotoInput').click()">Replace photo</button><button class="sm danger" onclick="deleteIdPhoto('${tenantId}')">Delete photo</button></div>
+      <p class="msg">🔒 Saved encrypted on this phone only${ph.added?' on '+fmtDate(ph.added):''}. It's never uploaded or shared.</p>${input}`;
+  } else {
+    box.innerHTML=`<button class="sm" onclick="document.getElementById('idPhotoInput').click()">📷 Add Aadhaar / ID photo</button>
+      <p class="msg">🔒 Stored encrypted on this phone only. It's never uploaded or shared, so it won't appear on other phones. Tip: a <b>masked Aadhaar</b> (only the last 4 digits shown) is safer to keep.</p>${input}`;
+  }
+}
+async function deleteIdPhoto(tenantId){
+  if(!confirm('Delete this ID photo from this phone? This cannot be undone.')) return;
+  try{ await idbReq('files','readwrite',st=>st.delete('id:'+tenantId)); }catch(e){}
+  loadIdPhotoBox(tenantId);
 }
 function printAgreement(id){
   const t=state.tenants.find(x=>x.id===id); if(!t) return;
@@ -1170,6 +1242,7 @@ document.getElementById('modalOverlay').addEventListener('click',e=>{
 function removeTenant(id){
   if(!confirm('Remove this tenant?')) return;
   state.tenants=state.tenants.filter(t=>t.id!==id);
+  idbReq('files','readwrite',st=>st.delete('id:'+id)).catch(()=>{});
   if(editingId===id) editingId=null;
   save(); render(); if(modalRoomId) renderModal();
 }
