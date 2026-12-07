@@ -229,7 +229,7 @@ function saveLocal(){
 // localStorage when it's swiped away from recent apps. Everything that matters
 // (the data, the sharing code, the deposit settings) is also kept in
 // IndexedDB and restored from there on startup if localStorage came back empty.
-const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules','pgReminderText'];
+const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules','pgReminderText','pgDeviceId','pgDeviceName','pgJoinedOk'];
 function idbOpen(){
   return new Promise((resolve,reject)=>{
     if(!window.indexedDB) return reject(new Error('no idb'));
@@ -379,14 +379,17 @@ async function syncNow(){
   try{
     const code=accessCode();
     const local=JSON.parse(JSON.stringify(state));
-    let doc=await rpc('pg_get',{p_code:code});
+    let doc=await rpc('pg_get2',{p_code:code, p_device:deviceId(), p_name:deviceName()});
+    if(await handleAccessStatus(doc)) return;
+    cloudAdmin=!!doc.admin;
     let merged=null;
     for(let attempt=0; attempt<5; attempt++){
       const remote=doc && doc.data ? normalizeState(doc.data) : null;
       const version=doc ? Number(doc.version)||0 : 0;
       merged=mergeStates(local, remote);
       if(remote && sameData(merged, remote)){ remoteVersion=version; break; }
-      const r=await rpc('pg_put',{p_code:code, p_data:merged, p_version:version});
+      const r=await rpc('pg_put2',{p_code:code, p_device:deviceId(), p_data:merged, p_version:version});
+      if(await handleAccessStatus(r)) return;
       if(r && r.ok){ remoteVersion=Number(r.version); break; }
       doc=r; merged=null; // someone else saved first: merge with theirs and try again
     }
@@ -395,6 +398,7 @@ async function syncNow(){
     const editedMeanwhile = state.updatedAt !== local.updatedAt;
     applyMerged(editedMeanwhile ? mergeStates(state, merged) : merged);
     if(editedMeanwhile) syncAgain=true; else localStorage.removeItem(UNSYNCED_KEY);
+    if(!localStorage.getItem(JOINED_KEY)){ localStorage.setItem(JOINED_KEY,'1'); backupSave(); }
     setSyncBadge('online');
   }catch(e){
     setSyncBadge('offline');
@@ -416,6 +420,103 @@ function startPolling(){
 window.addEventListener('online', ()=>{ if(cloudConfigured) syncNow(); });
 window.addEventListener('offline', ()=>{ if(cloudConfigured) setSyncBadge('offline'); });
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && cloudConfigured && navigator.onLine) syncNow(); });
+// ---- Which phones have access ----
+// Each phone has a random id. The first phone on a code is its admin; the
+// admin can see every phone, remove one (that phone's copy is wiped the next
+// time it opens the app online), hand over admin, or change the code.
+const DEVICE_KEY='pgDeviceId', DEVICE_NAME_KEY='pgDeviceName', JOINED_KEY='pgJoinedOk';
+let cloudAdmin=false;
+function deviceId(){
+  let id=localStorage.getItem(DEVICE_KEY);
+  if(!id){ id=genAccessCode(); localStorage.setItem(DEVICE_KEY,id); backupSave(); }
+  return id;
+}
+function guessDeviceName(){
+  const ua=navigator.userAgent; const m=ua.match(/;\s*([^;)]+?)\s+Build\//);
+  if(m) return m[1].trim();
+  if(/iPhone/.test(ua)) return 'iPhone'; if(/iPad/.test(ua)) return 'iPad'; if(/Android/.test(ua)) return 'Android phone';
+  return 'Phone';
+}
+function deviceName(){ return localStorage.getItem(DEVICE_NAME_KEY) || guessDeviceName(); }
+function renameDevice(){
+  const n=prompt('Name this phone (shown to the admin):', deviceName());
+  if(n===null) return; localStorage.setItem(DEVICE_NAME_KEY, n.trim().slice(0,40)); backupSave();
+  rpc('pg_get2',{p_code:accessCode(), p_device:deviceId(), p_name:deviceName()}).catch(()=>{}).finally(loadDevices);
+}
+// Returns true if this phone can't use the code any more (handled here).
+async function handleAccessStatus(r){
+  const st=r && r.status;
+  if(!st || st==='ok') return false;
+  if(st.startsWith('moved:')){
+    localStorage.setItem(CODE_KEY, st.slice(6)); backupSave();
+    if(syncing) syncAgain=true; else scheduleSync();
+    return true;
+  }
+  if(st==='revoked'){
+    const wasIn=!!localStorage.getItem(JOINED_KEY);
+    cloudConfigured=false; clearInterval(pollTimer);
+    [CODE_KEY, UNSYNCED_KEY, JOINED_KEY].forEach(k=>localStorage.removeItem(k));
+    if(wasIn){
+      // This phone was removed by the admin: wipe its copy of the shared data.
+      localStorage.removeItem(LOCAL_KEY);
+      try{ await idbReq('files','readwrite',st=>st.clear()); }catch(e){}
+      state=normalizeState(defaultState()); resetBaseline(); saveLocal();
+      alert('This phone\'s access to the shared PG data was removed by the admin. The data has been cleared from this phone.');
+    } else {
+      backupSave();
+      alert('That code is no longer valid. Ask the admin for the current code or join link.');
+    }
+    setSyncBadge(null); render();
+    return true;
+  }
+  return false;
+}
+function timeAgo(iso){
+  const m=Math.round((Date.now()-new Date(iso).getTime())/60000);
+  if(m<2) return 'just now'; if(m<60) return m+' min ago';
+  const h=Math.round(m/60); if(h<24) return h+' h ago';
+  return Math.round(h/24)+' days ago';
+}
+async function loadDevices(){
+  const box=document.getElementById('deviceList'); if(!box) return;
+  if(!navigator.onLine){ box.innerHTML='<p class="msg">Connect to the internet to see which phones have access.</p>'; return; }
+  try{
+    const r=await rpc('pg_devices_list',{p_code:accessCode(), p_device:deviceId()});
+    if(await handleAccessStatus(r)) return;
+    cloudAdmin=!!r.admin;
+    const list=r.devices||[];
+    box.innerHTML=`<div class="wrap"><table><tr><th>Phone</th><th>Last used</th><th></th></tr>
+    ${list.map(d=>`<tr><td><b>${esc(d.name||'Phone')}</b>${d.me?' <span class="badge paid">this phone</span>':''}${d.admin?' <span class="badge soon">admin</span>':''}</td><td>${timeAgo(d.last_seen)}</td>
+      <td>${d.me?`<button class="sm" onclick="renameDevice()">Rename</button>`:(cloudAdmin?`<button class="sm danger" onclick="removeDevice('${esc(d.id)}','${esc(d.name||'this phone')}')">Remove access</button><button class="sm" onclick="makeAdmin('${esc(d.id)}','${esc(d.name||'this phone')}')">Make admin</button>`:'')}</td></tr>`).join('')}
+    </table></div>
+    ${cloudAdmin?`<p class="msg">Removing a phone wipes the shared data from it the next time it opens the app with internet. To also make sure nobody can rejoin with the old code or link, tap <b>Change code</b>: phones still listed above switch over automatically.</p>
+      <button class="sm danger" onclick="changeCode()">Change code</button>`
+      :'<p class="msg">Only the admin phone can remove access.</p>'}`;
+  }catch(e){ box.innerHTML='<p class="msg">Couldn\'t load the list of phones. Try again when online.</p>'; }
+}
+async function deviceAction(target, action){
+  const r=await rpc('pg_device_action',{p_code:accessCode(), p_device:deviceId(), p_target:target, p_action:action});
+  if(!r.ok) alert(r.error||'That didn\'t work.');
+  loadDevices();
+}
+function removeDevice(id, name){
+  if(!confirm('Remove access for "'+name+'"? The shared data will be wiped from that phone the next time it opens the app online.')) return;
+  deviceAction(id,'remove').catch(()=>alert('No internet. Try again when online.'));
+}
+function makeAdmin(id, name){
+  if(!confirm('Make "'+name+'" the admin? This phone will no longer be able to remove phones.')) return;
+  deviceAction(id,'make_admin').catch(()=>alert('No internet. Try again when online.'));
+}
+async function changeCode(){
+  if(!confirm('Change the access code? Phones listed here switch to the new code by themselves. Old codes and join links stop working.')) return;
+  const nc=genAccessCode();
+  try{
+    const r=await rpc('pg_change_code',{p_code:accessCode(), p_device:deviceId(), p_new:nc});
+    if(!r.ok){ alert(r.error||'That didn\'t work.'); return; }
+    localStorage.setItem(CODE_KEY, nc); backupSave(); render();
+    alert('Code changed. New code: '+nc);
+  }catch(e){ alert('No internet. Try again when online.'); }
+}
 function connectWithCode(raw){
   const code=normalizeCode(raw);
   if(code.length<12){ alert('Please enter the full access code (it is 20 letters and numbers).'); return false; }
@@ -808,7 +909,8 @@ function issuesHTML(){
 const ID_TYPES=['Aadhaar','PAN','Driving licence','Passport','Voter ID','College / office ID','Other'];
 function profileFields(t){
   t=t||{};
-  return `<details class="more"${t.idNumber||t.address||t.guardianPhone?' open':''}><summary>More details: ID proof, address, parent contact</summary><div class="grid3" style="margin-top:8px">
+  return `<details class="more"${t.idNumber||t.address||t.guardianPhone?' open':''}><summary>📎 Aadhaar photo, ID proof, address, parent contact</summary><div class="grid3" style="margin-top:8px">
+    <div class="field" style="grid-column:1/-1"><label>Aadhaar / ID photo</label><input type="file" accept="image/*" id="tIdPhoto"><p class="msg" style="margin-top:2px">🔒 Encrypted and kept on this phone only. ${t.id?'Choosing a new photo replaces the old one. ':''}You can also view it by tapping the tenant.</p></div>
     <div class="field"><label>ID proof</label><select id="tIdType"><option value="">—</option>${ID_TYPES.map(x=>`<option ${t.idType===x?'selected':''}>${x}</option>`).join('')}</select></div>
     <div class="field"><label>ID number</label><input id="tIdNumber" value="${esc(t.idNumber||'')}"></div>
     <div class="field"><label>College / company</label><input id="tWork" value="${esc(t.work||'')}"></div>
@@ -1142,7 +1244,8 @@ function cloudSetupHTML(){
     <p class="msg" style="margin-top:4px">The other phone just opens the link and taps OK. If a phone ever asks for the code again, open the link once more.</p>
     <p class="msg">Treat this code like a password: anyone who has it can see and change this data.</p>
     <button class="sm danger" onclick="disconnectCloud()">Stop sharing on this phone</button>
-    </div>`;
+    </div>
+    <div class="section"><h3 style="margin-top:0">Phones with access</h3><div id="deviceList" class="msg">Loading…</div></div>`;
   }
   return `<div class="section"><h3 style="margin-top:0">Share with other phones</h3>
   <p class="msg" style="margin-top:-6px">Keep the same rooms, tenants and rent on more than one phone. Without this, data stays only on this phone.</p>
@@ -1218,7 +1321,7 @@ function render(){
   if(tab==='dash') app.innerHTML=dashboardHTML();
   else if(tab==='rooms') app.innerHTML=roomsHTML();
   else if(tab==='tenants') app.innerHTML=tenantsHTML();
-  else if(tab==='settings') app.innerHTML=settingsHTML();
+  else if(tab==='settings') { app.innerHTML=settingsHTML(); if(isCloudConfigured()) loadDevices(); }
   else if(tab==='money') app.innerHTML=moneyHTML();
   else if(tab==='issues') app.innerHTML=issuesHTML();
   else app.innerHTML=searchHTML();
@@ -1277,15 +1380,19 @@ function saveTenant(){
   const refundRaw=document.getElementById('tRefund').value;
   const refundAmount=refundRaw===''?suggestedRefund(advanceAmount):Number(refundRaw);
   if(!name||!roomId||!rent){alert('Please fill name, room and rent');return;}
+  const photoEl=document.getElementById('tIdPhoto'); const photo=photoEl&&photoEl.files[0];
+  let savedId;
   if(editingId){
     const t=state.tenants.find(x=>x.id===editingId);
-    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount},readProfileFields()); }
+    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount},readProfileFields()); savedId=t.id; }
     editingId=null;
   } else {
     createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount});
-    Object.assign(state.tenants[state.tenants.length-1], readProfileFields());
+    const nt=state.tenants[state.tenants.length-1];
+    Object.assign(nt, readProfileFields()); savedId=nt.id;
   }
   save(); render();
+  if(photo && savedId) saveIdPhoto(savedId, photo);
 }
 function roomModalHTML(id){
   const r=state.rooms.find(x=>x.id===id);
@@ -1306,6 +1413,7 @@ function roomModalHTML(id){
   <div class="field"><label>Rent due monthly from</label><input type="date" id="mRentStart" data-auto="1" oninput="this.dataset.auto=''"></div>
   <div class="field"><label>Monthly rent (₹)</label><input type="number" id="mRent"></div>
   ${depositFields('m', null)}
+  <div class="field"><label>📎 Aadhaar / ID photo (optional)</label><input type="file" accept="image/*" id="mIdPhoto"><p class="msg" style="margin-top:2px">🔒 Encrypted and kept on this phone only.</p></div>
   <button class="btn" onclick="addTenantToRoom('${r.id}')">Add tenant to ${r.id}</button>`
   :'<p class="msg">This room is full.</p>'}`;
 }
@@ -1329,8 +1437,11 @@ function addTenantToRoom(roomId){
   const refundRaw=document.getElementById('mRefund').value;
   const refundAmount=refundRaw===''?suggestedRefund(advanceAmount):Number(refundRaw);
   if(!name||!rent){alert('Please fill name and rent');return;}
+  const photoEl=document.getElementById('mIdPhoto'); const photo=photoEl&&photoEl.files[0];
   createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount});
+  const nt=state.tenants[state.tenants.length-1];
   save(); render(); renderModal();
+  if(photo) saveIdPhoto(nt.id, photo);
 }
 function changeRoomType(id,type){
   const r=state.rooms.find(x=>x.id===id); if(!r) return;
