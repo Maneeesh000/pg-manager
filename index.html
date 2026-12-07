@@ -229,7 +229,7 @@ function saveLocal(){
 // localStorage when it's swiped away from recent apps. Everything that matters
 // (the data, the sharing code, the deposit settings) is also kept in
 // IndexedDB and restored from there on startup if localStorage came back empty.
-const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules','pgReminderText','pgReceiptText','pgDeviceId','pgDeviceName','pgJoinedOk'];
+const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules','pgReminderText','pgReceiptText','pgDeviceId','pgDeviceName','pgJoinedOk','pgWaAuto'];
 function idbOpen(){
   return new Promise((resolve,reject)=>{
     if(!window.indexedDB) return reject(new Error('no idb'));
@@ -400,6 +400,7 @@ async function syncNow(){
     if(editedMeanwhile) syncAgain=true; else localStorage.removeItem(UNSYNCED_KEY);
     if(!localStorage.getItem(JOINED_KEY)){ localStorage.setItem(JOINED_KEY,'1'); backupSave(); }
     setSyncBadge('online');
+    waAfterSync();
   }catch(e){
     setSyncBadge('offline');
   }finally{
@@ -740,6 +741,102 @@ function remindRent(id){
   t.reminded=Object.assign({}, t.reminded, {[month]:localYMD()});
   save(); render(); if(modalRoomId) renderModal();
 }
+// ---- Automatic WhatsApp (Meta WhatsApp Cloud API) ----
+// Reminders and receipts are sent by the server (Supabase function "wa-auto")
+// from the PG's own WhatsApp Business number, using templates approved by Meta.
+// The admin phone saves the Meta number ID and token here; the token is kept
+// only on the server and is never shown again or synced to phones.
+// The manual WhatsApp buttons keep working as a backup.
+const WA_AUTO_KEY='pgWaAuto', WA_PING_KEY='pgWaPing';
+let waState=null, waChecked=false;
+function waAutoReceipts(){ return localStorage.getItem(WA_AUTO_KEY)==='1'; }
+function waRemember(s){ if(s && s.enabled && s.send_receipts) localStorage.setItem(WA_AUTO_KEY,'1'); else localStorage.removeItem(WA_AUTO_KEY); }
+async function waCall(body){
+  const res=await fetch(CLOUD.url+'/functions/v1/wa-auto',{method:'POST',cache:'no-store',
+    headers:{'apikey':CLOUD.key,'Content-Type':'application/json'},
+    body:JSON.stringify(Object.assign({code:accessCode(), device:deviceId()}, body))});
+  return res.json().catch(()=>({ok:false,error:'Server error '+res.status}));
+}
+// After a sync: check once per app start whether automatic messages are on,
+// and if a payment was just recorded here, ask the server to send its receipt now
+// (otherwise it goes within 15 minutes anyway).
+function waAfterSync(){
+  if(!waChecked){ waChecked=true; rpc('wa_get',{p_code:accessCode(), p_device:deviceId()}).then(r=>{ if(r && r.status==='ok') waRemember(r.settings); }).catch(()=>{}); }
+  if(localStorage.getItem(WA_PING_KEY)){ localStorage.removeItem(WA_PING_KEY); waCall({action:'run'}).catch(()=>{}); }
+}
+function waSectionHTML(){
+  if(!isCloudConfigured()) return '';
+  return `<div class="section"><h3 style="margin-top:0">Automatic WhatsApp</h3>
+  <p class="msg" style="margin-top:-6px">Sends rent reminders on each tenant's due date and a receipt as soon as rent is marked paid, from your own WhatsApp Business number (Meta). Costs about ₹0.13 a message, paid to Meta.</p>
+  <div id="waBox" class="msg">Loading…</div></div>`;
+}
+async function loadWa(){
+  const box=document.getElementById('waBox'); if(!box) return;
+  try{
+    const r=await rpc('wa_get',{p_code:accessCode(), p_device:deviceId()});
+    if(r.status!=='ok'){ box.textContent='Not available on this phone.'; return; }
+    waState=r; waRemember(r.settings); box.innerHTML=waBoxHTML(r);
+  }catch(e){ box.textContent='Needs internet to load.'; }
+}
+function waLogLine(l){
+  const t=state.tenants.find(x=>x.id===l.tenant_id);
+  const who = l.kind==='test' ? 'Test message' : l.kind==='error' ? 'Setup problem' : (t?t.name:'Removed tenant');
+  const what={reminder:'reminder',reminder2:'2nd reminder',receipt:'receipt',test:'',error:''}[l.kind]||l.kind;
+  const when=new Date(l.created_at).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+  const icon={sent:'✅',failed:'⚠️',skipped:'➖',sending:'⏳'}[l.status]||'';
+  return `<div style="padding:4px 0;border-bottom:1px solid var(--border)">${icon} <b>${esc(who)}</b> ${esc(what)} <span class="msg">${esc(when)}${l.phone_last4?' · …'+esc(l.phone_last4):''}</span>${l.error?`<div class="msg" style="color:var(--bad)">${esc(l.error)}</div>`:''}</div>`;
+}
+function waBoxHTML(r){
+  const s=r.settings||{}, admin=!!r.admin, on=!!s.enabled;
+  const status = on ? '<span class="badge paid">On</span>' : '<span class="badge vacant">Off</span>';
+  const log = (r.log||[]).length ? (r.log||[]).map(waLogLine).join('') : '<p class="msg">Nothing sent yet.</p>';
+  if(!admin) return `<p>Status: ${status}</p><p class="msg">Only the admin phone can change this.</p><h4 style="margin:12px 0 4px">Recent messages</h4>${log}`;
+  const inp='style="width:100%"';
+  return `<p>Status: ${status}</p>
+  <p class="msg">First do the Meta setup (steps in the chat). Then fill these in:</p>
+  <div class="field"><label>Phone number ID (from Meta, a long number)</label><input id="waPnid" inputmode="numeric" value="${esc(s.phone_number_id||'')}" ${inp}></div>
+  <div class="field"><label>Access token ${s.token_set?'<span class="badge paid">saved ✓</span>':''}</label><input id="waToken" type="password" autocomplete="off" placeholder="${s.token_set?'Leave empty to keep the saved one':'Paste the permanent token from Meta'}" ${inp}></div>
+  <div class="grid3">
+    <div class="field"><label>Reminder template name</label><input id="waRemT" value="${esc(s.reminder_template||'rent_reminder')}" autocapitalize="off"></div>
+    <div class="field"><label>Receipt template name</label><input id="waRcpT" value="${esc(s.receipt_template||'rent_receipt')}" autocapitalize="off"></div>
+    <div class="field"><label>Template language code</label><input id="waLang" value="${esc(s.lang||'en')}" autocapitalize="off"></div>
+  </div>
+  <label style="display:block;margin:6px 0"><input type="checkbox" id="waRem" ${s.send_reminders!==false?'checked':''}> Send rent reminders</label>
+  <div class="grid3">
+    <div class="field"><label>Remind how many days before the due date</label><input id="waBefore" type="number" min="0" max="10" value="${s.remind_days_before??0}"></div>
+    <div class="field"><label>Remind again after (days, 0 = no)</label><input id="waAgain" type="number" min="0" max="20" value="${s.remind_again_after??3}"></div>
+    <div class="field"><label>Send reminders from (hour, 24h)</label><input id="waHour" type="number" min="0" max="23" value="${s.send_hour??9}"></div>
+  </div>
+  <label style="display:block;margin:6px 0"><input type="checkbox" id="waRcp" ${s.send_receipts!==false?'checked':''}> Send a receipt when rent is marked paid</label>
+  <label style="display:block;margin:10px 0;font-weight:600"><input type="checkbox" id="waOn" ${on?'checked':''}> Switch on automatic messages</label>
+  <button class="btn" onclick="saveWa()">Save</button>
+  <h4 style="margin:16px 0 4px">Send a test</h4>
+  <div style="display:flex;gap:6px;flex-wrap:wrap"><input id="waTestNo" inputmode="tel" placeholder="Your mobile number" style="max-width:200px"><button class="sm" onclick="testWa('reminder')">Test reminder</button><button class="sm" onclick="testWa('receipt')">Test receipt</button></div>
+  <p class="msg">Works even while automatic messages are off. Tenants only get messages after you switch it on, and only for rent due or paid from then on.</p>
+  <h4 style="margin:12px 0 4px">Recent messages</h4>${log}`;
+}
+async function saveWa(){
+  const v=id=>document.getElementById(id).value.trim(), c=id=>document.getElementById(id).checked;
+  const on=c('waOn');
+  if(on && !v('waPnid')){ alert('Fill in the phone number ID first.'); return; }
+  if(on && !v('waToken') && !(waState && waState.settings && waState.settings.token_set)){ alert('Paste the access token first.'); return; }
+  if(on && !pgConfig().name){ if(!confirm('Your PG name is empty (Settings → PG details). Messages will say "your PG". Continue?')) return; }
+  if(on && !(waState && waState.settings && waState.settings.enabled) && !confirm('Switch on automatic WhatsApp messages? Tenants whose rent is due in the next few days (or a few days overdue) will start getting reminders.')) return;
+  try{
+    const r=await rpc('wa_save',{p_code:accessCode(), p_device:deviceId(), p:{enabled:on, phone_number_id:v('waPnid'), token:v('waToken'),
+      reminder_template:v('waRemT'), receipt_template:v('waRcpT'), lang:v('waLang'), send_reminders:c('waRem'), send_receipts:c('waRcp'),
+      remind_days_before:Number(v('waBefore')||0), remind_again_after:Number(v('waAgain')||0), send_hour:Number(v('waHour')||9)}});
+    if(!r.ok){ alert(r.error||'Could not save'); return; }
+    alert('Saved'); loadWa();
+  }catch(e){ alert('Could not save. Check the internet and try again.'); }
+}
+async function testWa(kind){
+  const no=document.getElementById('waTestNo').value;
+  if(!waNumber(no)){ alert('Type your 10-digit mobile number.'); return; }
+  const r=await waCall({action:'test', kind, phone:no}).catch(()=>({ok:false,error:'No internet'}));
+  alert(r.ok ? 'Sent! Check WhatsApp on '+no+'.' : 'Not sent: '+(r.error||'unknown problem'));
+  loadWa();
+}
 // ---- PG details (shared between phones) ----
 // Name, address, UPI ID and house rules. Saved with the data so every phone
 // sees the same, and used on receipts, reminders and the printed agreement.
@@ -788,7 +885,8 @@ function payFormHTML(t){
   <div class="field"><label>Paid by</label><div class="chiprow" id="payModes">${PAY_MODES.map(m=>`<button type="button" class="chip${m===last?' on':''}" onclick="pickMode(this)">${m}</button>`).join('')}</div></div>
   <div class="field"><label>Date received</label><input type="date" id="payDate" value="${localYMD()}"></div>
   <p class="msg">Less than the rent is saved as a part payment, and the balance stays due.</p>
-  <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" onclick="savePay('${t.id}',false)">Save</button><button class="btn" style="background:#25D366;color:#fff" onclick="savePay('${t.id}',true)">Save &amp; send receipt</button></div>`;
+  ${waAutoReceipts() ? `<p class="msg">✅ The receipt goes to ${esc(t.name)} on WhatsApp automatically.</p><button class="btn" onclick="savePay('${t.id}',false)">Save</button>`
+    : `<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" onclick="savePay('${t.id}',false)">Save</button><button class="btn" style="background:#25D366;color:#fff" onclick="savePay('${t.id}',true)">Save &amp; send receipt</button></div>`}`;
 }
 function savePay(id, send){
   const t=state.tenants.find(x=>x.id===id); if(!t) return;
@@ -800,6 +898,7 @@ function savePay(id, send){
   const prev=paymentOf(t, month);
   const modes=prev && prev.mode && prev.mode!==mode ? prev.mode+' + '+mode : mode;
   t.payments=Object.assign({}, t.payments, {[month]:{amount:(prev?prev.amount:0)+amt, mode:modes, date}});
+  if(waAutoReceipts()) localStorage.setItem(WA_PING_KEY,'1');
   save(); closeSheet(); refreshAll();
   if(send) sendReceipt(id);
 }
@@ -1284,7 +1383,7 @@ function cloudSetupHTML(){
 }
 function settingsHTML(){
   const c=pgConfig();
-  return installHTML() + cloudSetupHTML() +
+  return installHTML() + cloudSetupHTML() + waSectionHTML() +
   `<div class="section"><h3 style="margin-top:0">PG details</h3>
   <p class="msg" style="margin-top:-6px">Shown on rent receipts, reminders and the printed tenant agreement. Shared with your other phones.</p>
   <div class="grid3">
@@ -1354,7 +1453,7 @@ function render(){
   if(tab==='dash') app.innerHTML=dashboardHTML();
   else if(tab==='rooms') app.innerHTML=roomsHTML();
   else if(tab==='tenants') app.innerHTML=tenantsHTML();
-  else if(tab==='settings') { app.innerHTML=settingsHTML(); if(isCloudConfigured()) loadDevices(); }
+  else if(tab==='settings') { app.innerHTML=settingsHTML(); if(isCloudConfigured()){ loadDevices(); loadWa(); } }
   else if(tab==='money') app.innerHTML=moneyHTML();
   else if(tab==='issues') app.innerHTML=issuesHTML();
   else app.innerHTML=searchHTML();
