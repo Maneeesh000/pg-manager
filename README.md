@@ -82,3 +82,6 @@ and start sharing again to get a new code.
 
 Supabase's security check flags these two functions as "callable without
 signing in". That is intentional here: the access code is the sign-in.
+
+## Automatic WhatsApp (optional)
+Rent reminders and receipts can be sent automatically from the PG's own WhatsApp Business number through Meta's WhatsApp Cloud API. Server side: `supabase/whatsapp_auto.sql` (tables, RPCs `wa_get`/`wa_save`, a pg_cron job every 15 minutes) and the Edge Function `supabase/functions/wa-auto` (deployed with JWT check off; it checks the cron key or the phone's access itself). The Meta token is saved from the admin phone into `wa_settings`, which no app key can read; nothing secret is in this repo. Setup steps: [docs/whatsapp-setup.md](docs/whatsapp-setup.md).
