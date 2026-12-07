@@ -44,6 +44,10 @@ main{max-width:980px;margin:0 auto;padding:12px 12px calc(84px + env(safe-area-i
 .card{background:var(--surface);border-radius:14px;padding:13px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
 .card .n{font-size:19px;font-weight:700}
 .card .l{font-size:11.5px;color:var(--muted);margin-top:1px}
+button.card.tile{border:2px solid transparent;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%;transition:transform .12s ease,border-color .15s ease}
+button.card.tile:active{transform:scale(.97)}
+button.card.tile.active{border-color:var(--accent)}
+button.card.tile .l::after{content:" ›";color:var(--accent)}
 .section{background:var(--surface);border-radius:14px;padding:16px;margin-bottom:12px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
 .section h3{font-size:14.5px;font-weight:700}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
@@ -185,6 +189,48 @@ function loadLocal(){
 }
 function saveLocal(){
   try{ localStorage.setItem(LOCAL_KEY, JSON.stringify(state)); }catch(e){ alert('Could not save — your browser storage may be full or in private mode.'); }
+  backupSave();
+}
+
+// ---- Second copy in IndexedDB ----
+// Some phones (battery savers, cleaner apps, some browsers) clear a web app's
+// localStorage when it's swiped away from recent apps. Everything that matters
+// (the data, the sharing code, the deposit settings) is also kept in
+// IndexedDB and restored from there on startup if localStorage came back empty.
+const BACKUP_KEYS=[LOCAL_KEY,'pgAccessCode','pgUnsynced','pgDefaultDeposit','pgRefundRules'];
+function idbOpen(){
+  return new Promise((resolve,reject)=>{
+    if(!window.indexedDB) return reject(new Error('no idb'));
+    const req=indexedDB.open('pg-manager',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('kv');
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+}
+let backupTimer=null;
+function backupSave(){
+  clearTimeout(backupTimer);
+  backupTimer=setTimeout(async()=>{
+    try{
+      const db=await idbOpen();
+      const tx=db.transaction('kv','readwrite'); const st=tx.objectStore('kv');
+      BACKUP_KEYS.forEach(k=>{ const v=localStorage.getItem(k); if(v===null) st.delete(k); else st.put(v,k); });
+      tx.oncomplete=()=>db.close();
+    }catch(e){}
+  },150);
+}
+async function restoreFromBackup(){
+  try{
+    const db=await idbOpen();
+    const vals=await new Promise((resolve)=>{
+      const tx=db.transaction('kv','readonly'); const st=tx.objectStore('kv'); const out={};
+      BACKUP_KEYS.forEach(k=>{ const r=st.get(k); r.onsuccess=()=>{ if(r.result!==undefined) out[k]=r.result; }; });
+      tx.oncomplete=()=>{ db.close(); resolve(out); };
+      tx.onerror=()=>{ db.close(); resolve({}); };
+    });
+    // Only fill in what localStorage lost; never overwrite what it still has.
+    BACKUP_KEYS.forEach(k=>{ if(localStorage.getItem(k)===null && vals[k]!==undefined) localStorage.setItem(k, vals[k]); });
+  }catch(e){}
 }
 // Call after every change. Works out which records changed or were removed
 // since the last save, stamps them, then saves locally and queues a sync.
@@ -342,6 +388,7 @@ function connectWithCode(raw){
   const code=normalizeCode(raw);
   if(code.length<12){ alert('Please enter the full access code (it is 20 letters and numbers).'); return false; }
   localStorage.setItem(CODE_KEY, code);
+  backupSave();
   localStorage.setItem(UNSYNCED_KEY,'1');
   cloudConfigured=isCloudConfigured();
   render(); setSyncBadge('syncing'); syncNow(); startPolling();
@@ -351,13 +398,27 @@ function startNewShared(){
   if(!confirm('Start sharing this phone\'s data? You\'ll get a code to type into other phones.')) return;
   connectWithCode(genAccessCode());
 }
+function joinLink(){ return location.origin+location.pathname.replace(/index\.html$/,'')+'#join='+encodeURIComponent(accessCode()); }
+function shareJoinLink(){
+  const url=joinLink(), text='Open this link to see the same PG Manager data on your phone:';
+  if(navigator.share) navigator.share({title:'PG Manager',text,url}).catch(()=>{});
+  else if(navigator.clipboard) navigator.clipboard.writeText(url).then(()=>alert('Link copied. Send it to the other phone.')).catch(()=>{});
+}
+// Opening a "#join=CODE" link connects this phone to that shared data.
+function joinFromLink(){
+  const m=location.hash.match(/join=([a-z0-9]+)/i); if(!m) return;
+  history.replaceState(null,'',location.pathname+location.search);
+  const code=normalizeCode(decodeURIComponent(m[1]));
+  if(accessCode()===code) return;
+  if(confirm('Connect this phone to the shared PG Manager data? Anything on this phone is kept and merged in.')) connectWithCode(code);
+}
 function copyCode(){
   const c=accessCode();
   if(navigator.clipboard) navigator.clipboard.writeText(c).then(()=>alert('Code copied. Send it to the other phone (e.g. on WhatsApp).')).catch(()=>{});
 }
 function disconnectCloud(){
   if(!confirm('Stop syncing this phone? Your data here stays, but it will no longer update other phones or receive their changes.')) return;
-  localStorage.removeItem(CODE_KEY); localStorage.removeItem(UNSYNCED_KEY);
+  localStorage.removeItem(CODE_KEY); localStorage.removeItem(UNSYNCED_KEY); backupSave();
   cloudConfigured=false; remoteVersion=null; clearInterval(pollTimer); setSyncBadge(null); render();
 }
 
@@ -421,6 +482,7 @@ function initApp(){
       if(hadController) document.getElementById('updateBar').classList.remove('hide');
     });
   }
+  joinFromLink();
 }
 
 function occupantsOf(roomId, excludeId){ return state.tenants.filter(t=>t.roomId===roomId && t.id!==excludeId); }
@@ -474,7 +536,7 @@ function floorOf(id){ return id.length===3 ? id[0] : id.slice(0,-2); }
 // know who to refund when they vacate.
 const DEPOSIT_KEY='pgDefaultDeposit';
 function defaultDeposit(){ return localStorage.getItem(DEPOSIT_KEY)||''; }
-function setDefaultDeposit(v){ v=String(v||'').trim(); if(v) localStorage.setItem(DEPOSIT_KEY,v); else localStorage.removeItem(DEPOSIT_KEY); }
+function setDefaultDeposit(v){ v=String(v||'').trim(); if(v) localStorage.setItem(DEPOSIT_KEY,v); else localStorage.removeItem(DEPOSIT_KEY); backupSave(); }
 // Refund rules: deposit amount -> amount given back on vacating.
 // Amounts not listed are refunded in full. Editable in Settings.
 const REFUND_KEY='pgRefundRules', DEFAULT_REFUND_RULES='5000=3000, 8000=5000';
@@ -487,7 +549,7 @@ function refundRules(){
   });
   return out;
 }
-function saveRefundRules(text){ localStorage.setItem(REFUND_KEY, String(text||'').trim()); }
+function saveRefundRules(text){ localStorage.setItem(REFUND_KEY, String(text||'').trim()); backupSave(); }
 function suggestedRefund(deposit){ deposit=Number(deposit||0); const r=refundRules(); return r[deposit]!==undefined ? r[deposit] : deposit; }
 function refundOf(t){ return (t.refundAmount!==undefined && t.refundAmount!=='') ? Number(t.refundAmount) : suggestedRefund(t.advanceAmount); }
 function syncRefund(prefix){
@@ -518,9 +580,55 @@ function depositFields(prefix, t){
     <div class="field"><label>Deposit paid?</label><select id="${prefix}AdvancePaid"><option value="no" ${paid?'':'selected'}>Not paid yet</option><option value="yes" ${paid?'selected':''}>Paid</option></select></div>`;
 }
 
+// Dashboard: tiles only. Tapping a tile opens its list underneath; tap it
+// again to close. The open tile is remembered while you mark payments.
+let dashView=null;
+function openDash(v){ dashView = dashView===v ? null : v; render(); if(dashView){ const el=document.getElementById('dashPanel'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); } }
+function byRoom(a,b){ return String(a.roomId).localeCompare(String(b.roomId),undefined,{numeric:true}); }
+function rentOrder(a,b){
+  const order={due:0,upcoming:1,paid:2,notyet:3,left:4};
+  const sa=rentStatus(a), sb=rentStatus(b);
+  return (order[sa.st]-order[sb.st]) || sa.due.localeCompare(sb.due) || byRoom(a,b);
+}
+function tenantTable(list, cols, empty){
+  const H={name:'Name',room:'Room',phone:'Phone',rent:'Rent',status:'This month',pay:'',deposit:'Deposit',depbtn:'',vacate:'Vacating on',refund:'Refund',joined:'Joined'};
+  const C={
+    name:t=>esc(t.name), room:t=>esc(t.roomId), phone:t=>telLink(t.phone), rent:t=>rupees(t.rent),
+    status:t=>statusBadge(t), pay:t=>payButton(t), deposit:t=>depositBadge(t), depbtn:t=>depositButton(t),
+    vacate:t=>esc(t.vacateDate), refund:t=>refundText(t), joined:t=>esc(t.joinDate||'')
+  };
+  return `<div class="wrap"><table><tr>${cols.map(c=>`<th>${H[c]}</th>`).join('')}</tr>
+  ${list.map(t=>`<tr${t.vacateDate?' class="vacating"':''}>${cols.map(c=>`<td>${C[c](t)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan=${cols.length} class="vacant">${empty}</td></tr>`}
+  </table></div>`;
+}
+function roomTable(rooms, empty){
+  return `<div class="wrap"><table><tr><th>Room</th><th>Type</th><th>Beds</th><th>Free</th><th>Tenants</th></tr>
+  ${rooms.map(r=>{const occ=occupantsOf(r.id);return `<tr onclick="openRoomModal('${r.id}')" style="cursor:pointer"><td><b>${esc(r.id)}</b></td><td>${esc(r.type)}</td><td>${r.capacity}</td><td>${r.capacity-occ.length}</td><td>${occ.map(t=>esc(t.name)).join(', ')||'<span class="vacant">Empty</span>'}</td></tr>`;}).join('') || `<tr><td colspan=5 class="vacant">${empty}</td></tr>`}
+  </table></div><p class="msg">Tap a room to add or manage its tenants.</p>`;
+}
+function dashPanelHTML(d){
+  const monthName=MONTHS[Number(month.slice(5,7))-1]+' '+month.slice(0,4);
+  const V={
+    rooms:   ['All rooms', ()=>roomTable(sortedRooms(),'No rooms')],
+    beds:    ['Beds by room type', ()=>{
+               const g={}; state.rooms.forEach(r=>{ g[r.type]=g[r.type]||{rooms:0,beds:0,used:0}; g[r.type].rooms++; g[r.type].beds+=r.capacity; g[r.type].used+=occupantsOf(r.id).length; });
+               return `<div class="wrap"><table><tr><th>Type</th><th>Rooms</th><th>Beds</th><th>Occupied</th><th>Free</th></tr>${Object.entries(g).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v.rooms}</td><td>${v.beds}</td><td>${v.used}</td><td>${v.beds-v.used}</td></tr>`).join('')}</table></div>`; }],
+    occupied:['Everyone staying now', ()=>tenantTable(state.tenants.slice().sort(byRoom),['name','room','phone','rent','joined'],'No tenants yet')],
+    vacant:  ['Rooms with free beds', ()=>roomTable(sortedRooms().filter(r=>vacantCount(r)>0),'No free beds right now')],
+    rent:    [`Rent for ${monthName}`, ()=>`<p class="msg" style="margin-top:-6px">Rent is due once a month on each tenant's rent date. Tap <b>Mark paid</b> when they pay.</p>`+tenantTable(d.rentList.slice().sort(rentOrder),['name','room','phone','rent','status','pay'],'No rent this month')],
+    collected:[`Paid in ${monthName}`, ()=>tenantTable(state.tenants.filter(isPaid).sort(byRoom),['name','room','phone','rent','pay'],'No one has paid yet')],
+    pending: [`Not paid yet, ${monthName}`, ()=>tenantTable(d.pendingList.slice().sort(rentOrder),['name','room','phone','rent','status','pay'],'Everyone has paid 🎉')],
+    deposit: ['Deposit not paid', ()=>tenantTable(d.advancePending.slice().sort(byRoom),['name','room','phone','deposit','depbtn'],'Everyone has paid their deposit 🎉')],
+    held:    ['Deposits held', ()=>tenantTable(state.tenants.filter(t=>t.advancePaid).sort(byRoom),['name','room','deposit','depbtn'],'No deposits recorded')],
+    vacating:[`Vacating${d.refundsDue?' · refunds '+rupees(d.refundsDue):''}`, ()=>tenantTable(d.vacatingList,['name','room','phone','vacate','refund'],'No one has given notice')]
+  };
+  const v=V[dashView]; if(!v) return '<p class="msg" style="text-align:center">Tap a tile to see its list.</p>';
+  return `<div class="section" id="dashPanel"><div class="modal-head"><h3>${v[0]}</h3><button class="modal-close" onclick="openDash(null)" aria-label="Close">&times;</button></div>${v[1]()}</div>`;
+}
 function dashboardHTML(){
   const occupied = state.tenants.length;
-  const expected = state.tenants.filter(owesThisMonth).reduce((s,t)=>s+Number(t.rent||0),0);
+  const rentList = state.tenants.filter(owesThisMonth);
+  const expected = rentList.reduce((s,t)=>s+Number(t.rent||0),0);
   const collected = state.tenants.filter(isPaid).reduce((s,t)=>s+Number(t.rent||0),0);
   const pendingList = state.tenants.filter(isUnpaid);
   const pendingAmt = pendingList.reduce((s,t)=>s+Number(t.rent||0),0);
@@ -529,38 +637,22 @@ function dashboardHTML(){
   const vacatingList = state.tenants.filter(t=>t.vacateDate).sort((a,b)=>a.vacateDate<b.vacateDate?-1:1);
   const refundsDue = vacatingList.filter(t=>t.advancePaid).reduce((s,t)=>s+refundOf(t),0);
   const totalBeds = state.rooms.reduce((s,r)=>s+r.capacity,0);
+  const tile=(view,n,label,color)=>`<button class="card tile${dashView===view?' active':''}" onclick="openDash('${view}')"><div class="n"${color?` style="color:var(--${color})"`:''}>${n}</div><div class="l">${label}</div></button>`;
   return `
   <div class="field" style="max-width:200px"><label>Month</label><input type="month" id="monthPick" value="${month}"></div>
   <div class="cards">
-    <div class="card"><div class="n">${state.rooms.length}</div><div class="l">Total rooms</div></div>
-    <div class="card"><div class="n">${totalBeds}</div><div class="l">Total beds</div></div>
-    <div class="card"><div class="n">${occupied}</div><div class="l">Occupied beds</div></div>
-    <div class="card"><div class="n">${totalBeds-occupied}</div><div class="l">Vacant beds</div></div>
-    <div class="card"><div class="n">₹${expected.toLocaleString('en-IN')}</div><div class="l">Rent this month</div></div>
-    <div class="card"><div class="n" style="color:var(--good)">₹${collected.toLocaleString('en-IN')}</div><div class="l">Collected (${month})</div></div>
-    <div class="card"><div class="n" style="color:var(--bad)">₹${pendingAmt.toLocaleString('en-IN')}</div><div class="l">Pending (${month})</div></div>
-    <div class="card"><div class="n">${pendingList.length}</div><div class="l">Tenants pending</div></div>
-    <div class="card"><div class="n" style="color:var(--warn)">${advancePending.length}</div><div class="l">Deposit not paid</div></div>
-    <div class="card"><div class="n">${rupees(depositsHeld)}</div><div class="l">Deposits held</div></div>
-    <div class="card"><div class="n" style="color:var(--bad)">${vacatingList.length}</div><div class="l">Vacating</div></div>
+    ${tile('rooms',state.rooms.length,'Total rooms')}
+    ${tile('beds',totalBeds,'Total beds')}
+    ${tile('occupied',occupied,'Occupied beds')}
+    ${tile('vacant',totalBeds-occupied,'Vacant beds')}
+    ${tile('rent',rupees(expected),'Rent this month')}
+    ${tile('collected',rupees(collected),'Collected','good')}
+    ${tile('pending',rupees(pendingAmt),`Pending · ${pendingList.length} tenant${pendingList.length===1?'':'s'}`,'bad')}
+    ${tile('deposit',advancePending.length,'Deposit not paid','warn')}
+    ${tile('held',rupees(depositsHeld),'Deposits held')}
+    ${tile('vacating',vacatingList.length,'Vacating','bad')}
   </div>
-  <div class="section"><h3 style="margin-top:0">Rent for ${MONTHS[Number(month.slice(5,7))-1]} ${month.slice(0,4)}</h3>
-  <p class="msg" style="margin-top:-6px">Each tenant's rent is due once a month, on the same date as their rent start date. Tap <b>Mark paid</b> when they pay. Next month it shows as due again.</p>
-  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Rent</th><th>This month</th><th></th></tr>
-  ${state.tenants.slice().sort((a,b)=>{
-    const order={due:0,upcoming:1,paid:2,notyet:3,left:4};
-    const sa=rentStatus(a), sb=rentStatus(b);
-    return (order[sa.st]-order[sb.st]) || sa.due.localeCompare(sb.due) || a.roomId.localeCompare(b.roomId,undefined,{numeric:true});
-  }).map(t=>`<tr${t.vacateDate?' class="vacating"':''}><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>${payButton(t)}</td></tr>`).join('') || '<tr><td colspan=6 class="vacant">No tenants yet</td></tr>'}
-  </table></div></div>
-  <div class="section"><h3 style="margin-top:0">Deposit not paid (${advancePending.length})</h3>
-  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Deposit</th><th></th></tr>
-  ${advancePending.map(t=>`<tr><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${rupees(t.advanceAmount)}</td><td>${depositButton(t)}</td></tr>`).join('') || '<tr><td colspan=5 class="vacant">Everyone has paid their deposit 🎉</td></tr>'}
-  </table></div></div>
-  <div class="section"><h3 style="margin-top:0">Vacating soon${refundsDue?` · refunds ${rupees(refundsDue)}`:''}</h3>
-  <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Vacating on</th><th>Deposit</th></tr>
-  ${vacatingList.map(t=>`<tr class="vacating"><td>${esc(t.name)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.vacateDate)}</td><td>${refundText(t)}</td></tr>`).join('') || '<tr><td colspan=5 class="vacant">No one has given notice</td></tr>'}
-  </table></div></div>`;
+  ${dashPanelHTML({rentList,pendingList,advancePending,vacatingList,refundsDue})}`;
 }
 function roomsHTML(){
   const floors=[...new Set(state.rooms.map(r=>floorOf(r.id)))].sort((a,b)=>Number(a)-Number(b));
@@ -618,6 +710,8 @@ function cloudSetupHTML(){
     return `<div class="section"><h3 style="margin-top:0">Share with other phones</h3>
     <p class="msg" style="margin-top:-6px">This phone is sharing its data. To show the same rooms, tenants and rent on another phone, open PG Manager there, go to Settings → "Share with other phones", and type this code under <b>I have a code</b>. Changes made with no internet are kept on the phone and merged in when it's back online.</p>
     <div class="field"><label>Access code</label><div style="display:flex;gap:6px"><input readonly value="${esc(code)}" onclick="this.select()" style="font-family:monospace;font-size:15px"><button class="sm" onclick="copyCode()">Copy</button></div></div>
+    <button class="btn" onclick="shareJoinLink()">Send join link</button>
+    <p class="msg" style="margin-top:4px">The other phone just opens the link and taps OK. If a phone ever asks for the code again, open the link once more.</p>
     <p class="msg">Treat this code like a password: anyone who has it can see and change this data.</p>
     <button class="sm danger" onclick="disconnectCloud()">Stop sharing on this phone</button>
     </div>`;
@@ -689,7 +783,7 @@ function render(){
 }
 document.getElementById('tabs').addEventListener('click',e=>{
   const b=e.target.closest('button'); if(!b) return;
-  tab=b.dataset.t; editingId=null; modalRoomId=null; renderModal(); render();
+  tab=b.dataset.t; editingId=null; modalRoomId=null; dashView=null; renderModal(); render();
 });
 document.getElementById('modalOverlay').addEventListener('click',e=>{
   if(e.target.id==='modalOverlay') closeModal();
@@ -873,7 +967,7 @@ function quickFilter(kind){
     renderSearchResults([], tenants, 'No one has given notice.');
   }
 }
-initApp();
+restoreFromBackup().finally(initApp);
 </script>
 </body>
 </html>
