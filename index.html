@@ -712,6 +712,7 @@ function payLink(t, amount){
   const c=pgConfig(); if(!c.upi) return '';
   const base=location.origin+location.pathname.replace(/[^/]*$/,'')+'pay.html';
   const q=new URLSearchParams({pa:c.upi, pn:c.name||'PG', am:String(Math.round(Number(amount)||0)), tn:'Rent '+monthLabel(month)+' room '+(t.roomId||'')});
+  if(c.upiBusiness) q.set('biz','1'); // business UPI IDs accept one-tap app payments
   return base+'?'+q.toString();
 }
 function messageVals(t){
@@ -845,7 +846,7 @@ function savePgConfig(){
   const v=id=>document.getElementById(id).value.trim();
   let c=state.config.find(x=>x.id==='pg');
   if(!c){ c={id:'pg'}; state.config.push(c); }
-  Object.assign(c,{name:v('pgName'), address:v('pgAddress'), upi:v('pgUpi'), rules:document.getElementById('pgRules').value.trim()});
+  Object.assign(c,{name:v('pgName'), address:v('pgAddress'), upi:v('pgUpi'), upiBusiness:document.getElementById('pgUpiBiz').checked, rules:document.getElementById('pgRules').value.trim()});
   save(); alert('Saved'); render();
 }
 function monthLabel(m){ return MONTHS[Number(m.slice(5,7))-1]+' '+m.slice(0,4); }
@@ -1389,6 +1390,7 @@ function settingsHTML(){
   <div class="grid3">
     <div class="field"><label>PG name</label><input id="pgName" value="${esc(c.name||'')}" placeholder="e.g. Sri Sai PG for Men"></div>
     <div class="field"><label>UPI ID for rent</label><input id="pgUpi" value="${esc(c.upi||'')}" placeholder="e.g. 98xxxxxx10@ybl" autocapitalize="off"></div>
+    <div class="field" style="grid-column:1/-1"><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text);font-size:13px"><input type="checkbox" id="pgUpiBiz" ${c.upiBusiness?'checked':''} style="width:auto;margin-top:2px"><span>This is a <b>business</b> UPI ID (from Paytm for Business, PhonePe Business or Google Pay for Business).<br><span class="msg">Tenants then get a one-tap <b>Open my UPI app</b> button with the rent filled in, and a QR for any amount. UPI apps decline that button for a personal UPI ID, so leave this off for one.</span></span></label></div>
     <div class="field" style="grid-column:1/-1"><label>Address</label><input id="pgAddress" value="${esc(c.address||'')}"></div>
   </div>
   <div class="field"><label>House rules (one per line, printed on the agreement)</label><textarea id="pgRules" rows="5" placeholder="Rent to be paid by the due date every month&#10;One month's notice before vacating&#10;Gate closes at 11 PM">${esc(c.rules||'')}</textarea></div>
