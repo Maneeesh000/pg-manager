@@ -1052,6 +1052,20 @@ function readProfileFields(){
   return {idType:v('tIdType'), idNumber:v('tIdNumber'), work:v('tWork'), address:v('tAddress'), guardianName:v('tGuardian'), guardianPhone:v('tGuardianPhone'), notes:v('tNotes')};
 }
 function openTenant(id){ openSheet({kind:'tenant', id}); }
+// Everything a tenant has paid: every month's rent received, plus the deposit
+// if it was paid, minus the deposit refund once they have left.
+function tenantTotals(t){
+  const rent=Object.keys(t.payments||{}).reduce((s,m)=>s+paidAmount(t,m),0);
+  const months=Object.keys(t.payments||{}).filter(m=>paidAmount(t,m)>0).length;
+  const deposit=t.advancePaid?Number(t.advanceAmount||0):0;
+  const refund=t.advancePaid?refundOf(t):0;
+  return {rent, months, deposit, refund, total:rent+deposit, kept:rent+deposit-refund};
+}
+function totalsTable(x, left){
+  const r=(k,v,b)=>`<tr><th style="width:55%">${k}</th><td>${b?'<b>'+v+'</b>':v}</td></tr>`;
+  return `<div class="wrap"><table>${r('Rent received'+(x.months?' ('+x.months+' month'+(x.months>1?'s':'')+')':''),rupees(x.rent))}${r('Deposit paid',rupees(x.deposit))}${r('Total paid',rupees(x.total),1)}${x.deposit?r(left?'Deposit refunded':'Deposit to refund',rupees(x.refund))+r('Total kept after refund',rupees(x.kept),1):''}</table></div>`;
+}
+function setVacateFromSheet(id,v){ setVacateDate(id,v); renderSheet(); }
 function tenantDetailHTML(t){
   const row=(k,v)=>v?`<tr><th style="width:40%">${k}</th><td>${v}</td></tr>`:'';
   const months=[]; const startM=(rentStartOf(t)||month).slice(0,7);
@@ -1069,6 +1083,10 @@ function tenantDetailHTML(t){
     ${row('ID proof',esc([t.idType,t.idNumber].filter(Boolean).join(' · ')))}${row('College / company',esc(t.work))}${row('Home address',esc(t.address))}
     ${row('Parent / guardian',[esc(t.guardianName), t.guardianPhone?telLink(t.guardianPhone):''].filter(Boolean).join(' · '))}${row('Notes',esc(t.notes))}
   </table></div>
+  <div class="field" style="margin-top:10px"><label>Vacating on</label><div style="display:flex;gap:6px"><input type="date" value="${esc(t.vacateDate||'')}" onchange="setVacateFromSheet('${t.id}',this.value)">${t.vacateDate?`<button class="sm" onclick="setVacateFromSheet('${t.id}','')">Clear</button>`:''}</div></div>
+  <h3 style="font-size:14px;margin:14px 0 6px">Total paid so far</h3>
+  ${totalsTable(tenantTotals(t))}
+  <button class="sm danger" style="margin-top:8px" onclick="removeTenant('${t.id}')">Tenant has left: remove and keep a record</button>
   <h3 style="font-size:14px;margin:14px 0 6px">Aadhaar / ID photo</h3>
   <div id="idPhotoBox" class="msg">Loading…</div>
   <h3 style="font-size:14px;margin:14px 0 6px">Rent history</h3>
@@ -1338,6 +1356,7 @@ function tenantsHTML(){
     <div class="field"><label>Rent due monthly from</label><input type="date" id="tRentStart" value="${editing?esc(rentStartOf(editing)):''}" data-auto="${editing&&editing.rentStart&&editing.rentStart!==editing.joinDate?'':'1'}" oninput="this.dataset.auto=''"></div>
     <div class="field"><label>Room</label><select id="tRoom">${roomOptionsHTML(editingId)||'<option value="">No vacant beds</option>'}</select></div>
     <div class="field"><label>Monthly rent (₹)</label><input type="number" id="tRent" value="${editing?editing.rent:''}"></div>
+    <div class="field"><label>Vacating on (leave empty if staying)</label><input type="date" id="tVacate" value="${editing?esc(editing.vacateDate||''):''}"></div>
     ${depositFields('t', editing)}
     <div style="grid-column:1/-1">${profileFields(editing)}</div>
     <div class="field" style="align-self:end"><button class="btn" onclick="saveTenant()">${editing?'Save changes':'Add tenant'}</button> ${editing?'<button class="sm" onclick="cancelEdit()">Cancel</button>':''}</div>
@@ -1346,7 +1365,20 @@ function tenantsHTML(){
   <p class="msg" style="margin-top:0">Tap a name for their details, rent history and agreement.</p>
   <div class="wrap"><table><tr><th>Name</th><th>Room</th><th>Phone</th><th>Joined</th><th>Rent due on</th><th>Rent</th><th>This month</th><th>Deposit</th><th>Vacating on</th><th></th></tr>
   ${state.tenants.map(t=>{return `<tr${t.vacateDate?' class="vacating"':''}><td>${tenantName(t)}</td><td>${esc(t.roomId)}</td><td>${telLink(t.phone)}</td><td>${esc(t.joinDate)}</td><td>${rentStartOf(t)?Number(rentStartOf(t).slice(8,10))+' of every month':'1st of every month'}</td><td>₹${Number(t.rent).toLocaleString('en-IN')}</td><td>${statusBadge(t)}</td><td>${depositBadge(t)}</td><td><input type="date" value="${t.vacateDate||''}" onchange="setVacateDate('${t.id}',this.value)" style="width:140px"></td><td>${payButton(t)}${depositButton(t)}<button class="sm" onclick="startEdit('${t.id}')">Edit</button><button class="sm danger" onclick="removeTenant('${t.id}')">Remove</button></td></tr>`;}).join('') || '<tr><td colspan=10 class="vacant">No tenants yet</td></tr>'}
-  </table></div></div>`;
+  </table></div></div>
+  ${pastTenantsHTML()}`;
+}
+function pastTenantsHTML(){
+  const list=pastTenants(); if(!list.length) return '';
+  const sum=list.reduce((s,p)=>s+Number(p.kept||0),0);
+  return `<div class="section"><details class="more"><summary>Past tenants (${list.length}) · kept ${rupees(sum)} in all</summary>
+  <div class="wrap" style="margin-top:8px"><table><tr><th>Name</th><th>Room</th><th>Stayed</th><th>Rent received</th><th>Deposit</th><th>Refund</th><th>Total paid</th><th>Kept after refund</th><th></th></tr>
+  ${list.map(p=>`<tr><td>${esc(p.name)}</td><td>${esc(p.roomId)}</td><td>${p.joinDate?fmtDate(p.joinDate):'?'} – ${fmtDate(p.leftOn)}</td><td>${rupees(p.rentPaid)}${p.months?' ('+p.months+' mo)':''}</td><td>${rupees(p.deposit)}</td><td>${rupees(p.refund)}</td><td><b>${rupees(p.total)}</b></td><td><b>${rupees(p.kept)}</b></td><td><button class="sm danger" onclick="deletePastTenant('${esc(p.id)}')">Delete</button></td></tr>`).join('')}
+  </table></div></details></div>`;
+}
+function deletePastTenant(id){
+  if(!confirm('Delete this past tenant record for good?')) return;
+  state.config=state.config.filter(c=>c.id!==id); save(); render();
 }
 function searchHTML(){
   return `<div class="section">
@@ -1476,8 +1508,17 @@ document.getElementById('sheetOverlay').addEventListener('click',e=>{
 document.getElementById('modalOverlay').addEventListener('click',e=>{
   if(e.target.id==='modalOverlay') closeModal();
 });
+// Removed tenants are kept as "past tenant" records with their totals. They are
+// stored in the synced config list (id 'past_<tenant id>') so older versions of
+// the app on other phones keep them too.
+function pastTenants(){ return ((state&&state.config)||[]).filter(c=>String(c.id).startsWith('past_')).sort((a,b)=>String(b.leftOn).localeCompare(String(a.leftOn))); }
 function removeTenant(id){
-  if(!confirm('Remove this tenant?')) return;
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  const x=tenantTotals(t), left=t.vacateDate||localYMD();
+  if(!confirm(`Remove ${t.name} (room ${t.roomId})?\n\nRent received: ${rupees(x.rent)}\nDeposit paid: ${rupees(x.deposit)}\nTotal paid: ${rupees(x.total)}${x.deposit?`\nDeposit to refund: ${rupees(x.refund)}\nTotal kept after refund: ${rupees(x.kept)}`:''}\n\nA record with these totals is kept under Tenants → Past tenants.`)) return;
+  state.config.push({id:'past_'+t.id, name:t.name, phone:t.phone||'', roomId:t.roomId, rent:Number(t.rent||0), joinDate:t.joinDate||'', leftOn:left,
+    rentPaid:x.rent, months:x.months, deposit:x.deposit, refund:x.refund, total:x.total, kept:x.kept, payments:t.payments||{}, removedAt:new Date().toISOString()});
+  if(sheet&&sheet.id===id) closeSheet();
   state.tenants=state.tenants.filter(t=>t.id!==id);
   idbReq('files','readwrite',st=>st.delete('id:'+id)).catch(()=>{});
   if(editingId===id) editingId=null;
@@ -1513,17 +1554,18 @@ function saveTenant(){
   const advancePaid=document.getElementById('tAdvancePaid').value==='yes';
   const refundRaw=document.getElementById('tRefund').value;
   const refundAmount=refundRaw===''?suggestedRefund(advanceAmount):Number(refundRaw);
+  const vEl=document.getElementById('tVacate'); const vacateDate=vEl?vEl.value:'';
   if(!name||!roomId||!rent){alert('Please fill name, room and rent');return;}
   const photoEl=document.getElementById('tIdPhoto'); const photo=photoEl&&photoEl.files[0];
   let savedId;
   if(editingId){
     const t=state.tenants.find(x=>x.id===editingId);
-    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount},readProfileFields()); savedId=t.id; }
+    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount,vacateDate},readProfileFields()); savedId=t.id; }
     editingId=null;
   } else {
     createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount});
     const nt=state.tenants[state.tenants.length-1];
-    Object.assign(nt, readProfileFields()); savedId=nt.id;
+    Object.assign(nt, readProfileFields(), {vacateDate}); savedId=nt.id;
   }
   save(); render();
   if(photo && savedId) saveIdPhoto(savedId, photo);
