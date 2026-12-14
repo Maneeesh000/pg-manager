@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#2563eb">
+<title>My PG</title>
+<link rel="manifest" href="tenant-manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root{--bg:#f4f5f7;--surface:#fff;--text:#1a1d23;--muted:#6b7280;--accent:#2563eb;--good:#16a34a;--bad:#dc2626;--warn:#b45309;--border:#d9dce1}
+@media (prefers-color-scheme:dark){:root{--bg:#15171c;--surface:#1e2127;--text:#e8e9ec;--muted:#9aa0ab;--accent:#5b8def;--border:#30333b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,Segoe UI,Roboto,sans-serif;padding:16px 12px 40px}
+main{max-width:460px;margin:0 auto}
+.card{background:var(--surface);border-radius:16px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+h1{font-size:20px;margin:0}
+h2{font-size:15px;margin:0 0 8px}
+.muted{color:var(--muted);font-size:13px}
+.big{font-size:30px;font-weight:800;margin:6px 0}
+.badge{display:inline-block;font-size:12px;font-weight:700;padding:3px 8px;border-radius:999px}
+.paid{background:#dcfce7;color:#166534}.due{background:#fee2e2;color:#991b1b}.soon{background:#fef3c7;color:#92400e}.grey{background:#e5e7eb;color:#374151}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:7px 4px;border-bottom:1px solid var(--border);text-align:left}
+th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase}
+a.btn,button.btn{display:block;width:100%;text-align:center;background:var(--good);color:#fff;border:none;text-decoration:none;font-weight:700;font-size:16px;padding:13px;border-radius:12px;cursor:pointer;margin-top:10px}
+button.btn.blue{background:var(--accent)}
+textarea{width:100%;min-height:70px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);padding:10px;font:inherit}
+ul{padding-left:18px;margin:4px 0;font-size:14px;line-height:1.6}
+.err{color:var(--bad);font-size:13px}
+</style>
+</head>
+<body>
+<main id="app"><div class="card"><p class="muted">Loading…</p></div></main>
+<script>
+// Tenant app: a private page for one tenant, opened from the link the PG owner
+// sends. The link's secret (after #) is kept on this phone so the page also
+// works from the home screen. It only shows this tenant's own room, rent and
+// payments; nothing about other tenants, and no ID documents.
+const CLOUD={ url:'https://ytbnirrgicgxwgndtifd.supabase.co', key:'sb_publishable_IXIasqNB9OpfI31X4YcejQ_w4n8rMHW' };
+const KEY='pgTenantToken';
+const MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad2=n=>String(n).padStart(2,'0');
+const rupees=n=>'₹'+Number(n||0).toLocaleString('en-IN');
+const localYMD=(d=new Date())=>d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate());
+const fmt=ymd=>ymd?Number(ymd.slice(8,10))+' '+MONTHS[Number(ymd.slice(5,7))-1]+' '+ymd.slice(0,4):'';
+const monthLabel=m=>MONTHS[Number(m.slice(5,7))-1]+' '+m.slice(0,4);
+const addMonths=(m,n)=>{const [y,mo]=m.split('-').map(Number);const d=new Date(y,mo-1+n,1);return d.getFullYear()+'-'+pad2(d.getMonth()+1);};
+const ordinal=n=>n+((n%100>10&&n%100<14)?'th':({1:'st',2:'nd',3:'rd'}[n%10]||'th'));
+
+let token=(location.hash.match(/^#([A-Za-z0-9]{20,64})$/)||[])[1]||'';
+if(token){ localStorage.setItem(KEY,token); history.replaceState(null,'',location.pathname); }
+else token=localStorage.getItem(KEY)||'';
+
+async function rpc(fn,args){
+  const r=await fetch(CLOUD.url+'/rest/v1/rpc/'+fn,{method:'POST',cache:'no-store',headers:{apikey:CLOUD.key,'Content-Type':'application/json'},body:JSON.stringify(args)});
+  if(!r.ok) throw new Error('net '+r.status); return r.json();
+}
+let V=null;
+function startOf(t){ return t.rentStart||t.joinDate||''; }
+function dueFor(t,m){ const s=startOf(t), day=s?Number(s.slice(8,10)):1; const [y,mo]=m.split('-').map(Number); return m+'-'+pad2(Math.min(day,new Date(y,mo,0).getDate())); }
+function payOf(t,m){ const p=t.payments&&t.payments[m]; if(!p) return null; if(p===true) return {amount:Number(t.rent||0)}; return {amount:Number(p.amount||0),mode:p.mode||'',date:p.date||''}; }
+function status(t,m){
+  const due=dueFor(t,m), s=startOf(t), rent=Number(t.rent||0);
+  if(s && due<s) return {st:'notyet',due:s,balance:0};
+  if(t.vacateDate && t.vacateDate<=due) return {st:'left',due,balance:0};
+  const p=payOf(t,m), paid=p?p.amount:0;
+  if(p && paid>=rent) return {st:'paid',due,paid,balance:0};
+  if(paid>0) return {st:'partial',due,paid,balance:rent-paid};
+  return {st:due<=localYMD()?'due':'upcoming',due,paid:0,balance:rent};
+}
+const BADGE={paid:'<span class="badge paid">Paid</span>',partial:'<span class="badge soon">Part paid</span>',due:'<span class="badge due">Not paid</span>',upcoming:'<span class="badge soon">Due soon</span>',notyet:'<span class="badge grey">Not started</span>',left:'<span class="badge grey">Moved out</span>'};
+function payUrl(pg,t,amount,m){
+  if(!pg.upi) return '';
+  const q=new URLSearchParams({pa:pg.upi,pn:pg.name||'PG',am:String(Math.round(amount)),tn:'Rent '+monthLabel(m)+' room '+(t.roomId||'')});
+  if(pg.upiBusiness) q.set('biz','1');
+  return 'pay.html?'+q.toString();
+}
+function render(){
+  const app=document.getElementById('app');
+  if(!V){ app.innerHTML=`<div class="card"><h1>Link not working</h1><p class="muted">This tenant link has expired or was turned off. Please ask your PG owner to send you a new one.</p></div>`; return; }
+  const pg=V.pg||{}, t=V.tenant||{}, m=localYMD().slice(0,7), s=status(t,m), day=Number((startOf(t)||'x-x-01').slice(8,10))||1;
+  const months=[]; const sm=(startOf(t)||m).slice(0,7); for(let i=0;i<12;i++){ const x=addMonths(m,-i); if(x<sm) break; months.push(x); }
+  const total=Object.keys(t.payments||{}).reduce((a,k)=>a+(payOf(t,k)||{amount:0}).amount,0);
+  const link=s.balance>0?payUrl(pg,t,s.balance,m):'';
+  const rules=String(pg.rules||'').split('\n').map(x=>x.trim()).filter(Boolean);
+  const comp=[...(V.pending||[]).map(c=>({...c,st:'sent'})), ...(V.complaints||[]).map(c=>({...c,st:c.status==='done'?'done':'open'}))];
+  app.innerHTML=`<div class="card"><p class="muted" style="margin:0">${esc(pg.name||'My PG')}</p><h1>Hi ${esc(t.name)}</h1>
+    <p class="muted" style="margin:4px 0 0">Room ${esc(t.roomId)} · rent ${rupees(t.rent)} a month, due on the ${ordinal(day)}${t.vacateDate?` · moving out ${fmt(t.vacateDate)}`:''}</p></div>
+  <div class="card"><h2>${monthLabel(m)} rent ${BADGE[s.st]||''}</h2>
+    ${s.st==='paid'?`<p class="big" style="color:var(--good)">Paid ✓</p><p class="muted">Thank you! ${rupees(s.paid)} received.</p>`
+    : s.balance>0?`<p class="big">${rupees(s.balance)}</p><p class="muted">${s.st==='partial'?rupees(s.paid)+' received, balance to pay. ':''}Due on ${fmt(s.due)}.</p>${link?`<a class="btn" href="${esc(link)}">Pay now</a>`:'<p class="muted">Ask the owner how to pay.</p>'}<p class="muted" style="margin-top:8px">After you pay, the owner marks it paid and this page updates.</p>`
+    : s.st==='notyet'?`<p class="muted">Your rent starts on ${fmt(s.due)}.</p>`:'<p class="muted">Nothing due.</p>'}
+  </div>
+  <div class="card"><h2>Payment history</h2><table><tr><th>Month</th><th>Status</th><th>Paid</th></tr>
+    ${months.map(x=>{const st=status(t,x),p=payOf(t,x);return `<tr><td>${monthLabel(x)}</td><td>${BADGE[st.st]||''}</td><td>${p?rupees(p.amount)+(p.date?' <span class="muted">'+fmt(p.date)+'</span>':''):'—'}</td></tr>`;}).join('')||'<tr><td colspan=3 class="muted">No months yet</td></tr>'}
+    </table><p class="muted">Total rent paid so far: <b>${rupees(total)}</b></p></div>
+  <div class="card"><h2>Deposit</h2><p style="margin:0">${Number(t.advanceAmount)?`${rupees(t.advanceAmount)} ${t.advancePaid?'<span class="badge paid">Paid</span>':'<span class="badge due">Not paid</span>'}`:'No deposit recorded.'}</p>
+    ${t.advancePaid&&t.refundAmount!=null&&t.refundAmount!==''?`<p class="muted">Refundable when you move out: ${rupees(t.refundAmount)}</p>`:''}
+    ${t.joinDate?`<p class="muted">Joined on ${fmt(t.joinDate)}</p>`:''}</div>
+  <div class="card"><h2>Complaints</h2>
+    ${comp.length?`<table>${comp.map(c=>`<tr><td>${esc(c.issue)}<div class="muted">${fmt(c.date)}</div></td><td style="white-space:nowrap">${c.st==='done'?'<span class="badge paid">Fixed</span>':c.st==='sent'?'<span class="badge grey">Sent</span>':'<span class="badge soon">Seen, being fixed</span>'}</td></tr>`).join('')}</table>`:'<p class="muted">No complaints.</p>'}
+    <textarea id="issue" maxlength="500" placeholder="Something broken? Describe it here (e.g. fan not working)"></textarea>
+    <button class="btn blue" id="send" onclick="sendIssue()">Send to owner</button><p class="err" id="msg"></p></div>
+  ${rules.length?`<div class="card"><h2>House rules</h2><ul>${rules.map(r=>`<li>${esc(r)}</li>`).join('')}</ul></div>`:''}
+  ${pg.address?`<div class="card"><h2>Address</h2><p class="muted" style="margin:0">${esc(pg.address)}</p></div>`:''}
+  <p class="muted" style="text-align:center">Tip: add this page to your home screen to open it like an app.</p>`;
+}
+async function load(){
+  if(!token){ V=null; render(); return; }
+  try{ const r=await rpc('pg_tenant_view',{p_token:token}); V=r&&r.ok?r:null; if(!V) localStorage.removeItem(KEY); render(); }
+  catch(e){ document.getElementById('app').innerHTML='<div class="card"><h1>No internet</h1><p class="muted">Connect to the internet and try again.</p><button class="btn blue" onclick="load()">Try again</button></div>'; }
+}
+async function sendIssue(){
+  const el=document.getElementById('issue'), msg=document.getElementById('msg'), b=document.getElementById('send');
+  const text=el.value.trim(); if(text.length<3){ msg.textContent='Please describe the problem.'; return; }
+  b.disabled=true; msg.textContent='';
+  try{ const r=await rpc('pg_tenant_complaint',{p_token:token,p_issue:text}); if(r&&r.ok){ await load(); } else { msg.textContent=(r&&r.error)||'Could not send.'; b.disabled=false; } }
+  catch(e){ msg.textContent='No internet. Try again.'; b.disabled=false; }
+}
+load();
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) load(); });
+</script>
+</body>
+</html>

@@ -401,6 +401,7 @@ async function syncNow(){
     if(!localStorage.getItem(JOINED_KEY)){ localStorage.setItem(JOINED_KEY,'1'); backupSave(); }
     setSyncBadge('online');
     waAfterSync();
+    pullTenantInbox();
   }catch(e){
     setSyncBadge('offline');
   }finally{
@@ -922,6 +923,45 @@ function sendWhatsApp(phone, text){
   else if(navigator.share) navigator.share({text}).catch(()=>{});
   else window.open('https://wa.me/?text='+encodeURIComponent(text),'_blank');
 }
+// ---- Tenant app ----
+// Each tenant can get a private link (tenant.html#<secret>) that shows only
+// their own room, rent, payments and deposit, and lets them send complaints.
+// The secret lives in the tenant record; turning the link off deletes it.
+function portalLink(t){ return t.portal ? location.origin+location.pathname.replace(/[^/]*$/,'')+'tenant.html#'+t.portal : ''; }
+function newPortalToken(){ const a=new Uint8Array(24); crypto.getRandomValues(a); return Array.from(a,b=>'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[b%62]).join(''); }
+function createPortal(id){ const t=state.tenants.find(x=>x.id===id); if(!t) return; t.portal=newPortalToken(); save(); renderSheet(); }
+function stopPortal(id){
+  const t=state.tenants.find(x=>x.id===id); if(!t) return;
+  if(!confirm('Turn off '+t.name+"'s tenant app link? The old link stops working. You can make a new one later.")) return;
+  delete t.portal; save(); renderSheet();
+}
+function sendPortal(id){
+  const t=state.tenants.find(x=>x.id===id); if(!t||!t.portal) return;
+  const c=pgConfig();
+  sendWhatsApp(t.phone, `Hi ${t.name}, this is your ${c.name||'PG'} tenant page. Open it to see your rent, payment history and deposit, pay rent, and send complaints:\n${portalLink(t)}\n\nPlease keep this link private.`);
+}
+function copyPortal(id){ const t=state.tenants.find(x=>x.id===id); if(t&&t.portal&&navigator.clipboard) navigator.clipboard.writeText(portalLink(t)).then(()=>alert('Link copied.')).catch(()=>{}); }
+function portalBoxHTML(t){
+  if(!isCloudConfigured()) return `<p class="msg">Turn on sharing in Settings → Share with other phones first. The tenant app reads the shared online copy.</p>`;
+  if(!t.portal) return `<p class="msg">Give ${esc(t.name)} a private page to see their rent, payments and deposit, pay rent and send complaints.</p><button class="sm pay" onclick="createPortal('${t.id}')">Create tenant app link</button>`;
+  return `<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="sm wa" onclick="sendPortal('${t.id}')">💬 Send link on WhatsApp</button><button class="sm" onclick="copyPortal('${t.id}')">Copy link</button><button class="sm danger" onclick="stopPortal('${t.id}')">Turn off link</button></div>
+    <p class="msg" style="margin-top:4px">Anyone with this link sees ${esc(t.name)}'s rent and payments only. No other tenants, and no ID photos or numbers.</p>`;
+}
+// Complaints tenants send from their page wait online until a phone with
+// access picks them up and adds them to Issues (and then syncs them).
+let inboxBusy=false;
+async function pullTenantInbox(){
+  if(inboxBusy || !isCloudConfigured() || !state.tenants.some(t=>t.portal)) return;
+  inboxBusy=true;
+  try{
+    const r=await rpc('pg_inbox_take',{p_code:accessCode(), p_device:deviceId()});
+    const items=(r&&r.items)||[];
+    if(items.length){
+      items.forEach(i=>state.complaints.push({id:'c'+Date.now()+Math.random().toString(36).slice(2,6)+i.id, roomId:i.roomId, issue:i.issue, date:i.date||localYMD(), status:'open', tenantId:i.tenantId, by:i.name}));
+      save(); refreshAll();
+    }
+  }catch(e){}finally{ inboxBusy=false; }
+}
 function chatTenant(id){ const t=state.tenants.find(x=>x.id===id); if(t) sendWhatsApp(t.phone, 'Hi '+t.name+', '); }
 function sendReceipt(id){ const t=state.tenants.find(x=>x.id===id); if(t) sendWhatsApp(t.phone, receiptText(t)); }
 
@@ -1016,7 +1056,7 @@ function removeComplaint(id){
 }
 function complaintTable(list, empty){
   return `<div class="wrap"><table><tr><th>Room</th><th>Problem</th><th>Logged</th><th></th></tr>
-  ${list.map(c=>{ const d=daysSince(c.date); return `<tr><td><b>${esc(c.roomId||'Common')}</b></td><td>${esc(c.issue)}</td><td style="white-space:nowrap">${fmtDay(c.date)}${c.status==='done'?` <span class="badge paid">Fixed ${fmtDay(c.doneDate)}</span>`:d>=3?` <span class="badge unpaid">${d} days</span>`:''}</td>
+  ${list.map(c=>{ const d=daysSince(c.date); return `<tr><td><b>${esc(c.roomId||'Common')}</b></td><td>${esc(c.issue)}${c.by?`<div class="msg" style="margin:0">from ${esc(c.by)} (tenant app)</div>`:''}</td><td style="white-space:nowrap">${fmtDay(c.date)}${c.status==='done'?` <span class="badge paid">Fixed ${fmtDay(c.doneDate)}</span>`:d>=3?` <span class="badge unpaid">${d} days</span>`:''}</td>
   <td style="white-space:nowrap">${c.status==='done'?`<button class="sm" onclick="setComplaintDone('${c.id}',false)">Reopen</button>`:`<button class="sm pay" onclick="setComplaintDone('${c.id}',true)">✓ Fixed</button>`}<button class="sm danger" onclick="removeComplaint('${c.id}')">Delete</button></td></tr>`; }).join('') || `<tr><td colspan=4 class="vacant">${empty}</td></tr>`}
   </table></div>`;
 }
@@ -1084,6 +1124,8 @@ function tenantDetailHTML(t){
     ${row('Parent / guardian',[esc(t.guardianName), t.guardianPhone?telLink(t.guardianPhone):''].filter(Boolean).join(' · '))}${row('Notes',esc(t.notes))}
   </table></div>
   <div class="field" style="margin-top:10px"><label>Vacating on</label><div style="display:flex;gap:6px"><input type="date" value="${esc(t.vacateDate||'')}" onchange="setVacateFromSheet('${t.id}',this.value)">${t.vacateDate?`<button class="sm" onclick="setVacateFromSheet('${t.id}','')">Clear</button>`:''}</div></div>
+  <h3 style="font-size:14px;margin:14px 0 6px">📱 Tenant app</h3>
+  ${portalBoxHTML(t)}
   <h3 style="font-size:14px;margin:14px 0 6px">Total paid so far</h3>
   ${totalsTable(tenantTotals(t))}
   <button class="sm danger" style="margin-top:8px" onclick="removeTenant('${t.id}')">Tenant has left: remove and keep a record</button>
@@ -1352,8 +1394,8 @@ function tenantsHTML(){
   <div class="grid3">
     <div class="field"><label>Name</label><input id="tName" value="${editing?esc(editing.name):''}"></div>
     <div class="field"><label>Phone</label><input id="tPhone" value="${editing?esc(editing.phone):''}"></div>
-    <div class="field"><label>Join date</label><input type="date" id="tJoin" value="${editing?esc(editing.joinDate||''):''}" onchange="syncRentStart('tJoin','tRentStart')"></div>
-    <div class="field"><label>Rent due monthly from</label><input type="date" id="tRentStart" value="${editing?esc(rentStartOf(editing)):''}" data-auto="${editing&&editing.rentStart&&editing.rentStart!==editing.joinDate?'':'1'}" oninput="this.dataset.auto=''"></div>
+    <div class="field"><label>Join date</label><input type="date" id="tJoin" value="${editing?esc(editing.joinDate||''):''}" onchange="applyCycle('t')"></div>
+    ${cycleFields('t', editing)}
     <div class="field"><label>Room</label><select id="tRoom">${roomOptionsHTML(editingId)||'<option value="">No vacant beds</option>'}</select></div>
     <div class="field"><label>Monthly rent (₹)</label><input type="number" id="tRent" value="${editing?editing.rent:''}"></div>
     <div class="field"><label>Vacating on (leave empty if staying)</label><input type="date" id="tVacate" value="${editing?esc(editing.vacateDate||''):''}"></div>
@@ -1526,6 +1568,39 @@ function removeTenant(id){
 }
 function startEdit(id){ editingId=id; render(); }
 function cancelEdit(){ editingId=null; render(); }
+// Rent cycle: "from joining date" (due on the join day each month), 1st to 1st,
+// 15th to 15th, or a custom day. The choice sets the first due date
+// (rentStart); after that rent is due on that day every month.
+function cycleOf(t){
+  if(t && t.cycle) return t.cycle;
+  const d=t&&rentStartOf(t)?Number(rentStartOf(t).slice(8,10)):0, j=t&&t.joinDate?Number(t.joinDate.slice(8,10)):0;
+  if(!t || !d || d===j) return 'join';
+  return d===1?'1':d===15?'15':'custom';
+}
+function ordinal(n){ n=Number(n); const s=(n%100>10&&n%100<14)?'th':({1:'st',2:'nd',3:'rd'}[n%10]||'th'); return n+s; }
+function cycleText(t){ const d=Number((rentStartOf(t)||'x-x-01').slice(8,10))||1; return ordinal(d)+' to '+ordinal(d); }
+function cycleFields(prefix, t){
+  const c=cycleOf(t), day=t&&rentStartOf(t)?Number(rentStartOf(t).slice(8,10)):'';
+  const opt=(v,l)=>`<option value="${v}" ${c===v?'selected':''}>${l}</option>`;
+  return `<div class="field"><label>Rent cycle</label><select id="${prefix}Cycle" onchange="applyCycle('${prefix}')">${opt('join','From joining date (same day each month)')}${opt('1','1st to 1st of every month')}${opt('15','15th to 15th of every month')}${opt('custom','Custom day of the month')}</select></div>
+    <div class="field${c==='custom'?'':' hide'}" id="${prefix}CycleDayBox"><label>Custom day (1 to 28)</label><input type="number" min="1" max="28" id="${prefix}CycleDay" value="${c==='custom'?day:''}" oninput="applyCycle('${prefix}')"></div>
+    <div class="field"><label>First rent due on</label><input type="date" id="${prefix}RentStart" value="${t?esc(rentStartOf(t)):''}" data-auto="${t&&t.cycle==='manual'?'':'1'}" oninput="this.dataset.auto=''"><p class="msg" id="${prefix}CycleHint" style="margin-top:2px">${t?'Rent is due on the '+cycleText(t).split(' to ')[0]+' of every month.':''}</p></div>`;
+}
+function firstDueOn(join, day){
+  const [y,m,d]=join.split('-').map(Number);
+  if(d<=day) return join.slice(0,8)+pad2(day);
+  const nm=addMonths(join.slice(0,7),1); return nm+'-'+pad2(day);
+}
+function applyCycle(prefix){
+  const g=id=>document.getElementById(prefix+id);
+  const sel=g('Cycle'), start=g('RentStart'), box=g('CycleDayBox'), hint=g('CycleHint'); if(!sel||!start) return;
+  const join=(document.getElementById(prefix+'Join')||{}).value||localYMD();
+  const c=sel.value; if(box) box.classList.toggle('hide', c!=='custom');
+  let day= c==='1'?1 : c==='15'?15 : c==='custom'?Math.min(28,Math.max(1,Number(g('CycleDay').value)||0)) : Number(join.slice(8,10));
+  if(c==='custom' && !Number(g('CycleDay').value)){ if(hint) hint.textContent='Type the day of the month rent is due.'; return; }
+  start.value= c==='join' ? join : firstDueOn(join, day); start.dataset.auto='1';
+  if(hint){ const jd=Number(join.slice(8,10)); hint.textContent=`Rent is due on the ${ordinal(day)} of every month, first on ${fmtDate(start.value)}.`+(c!=='join'&&jd!==day?` Collect the days from joining to then separately if you charge them.`:''); }
+}
 function syncRentStart(joinId, startId){
   const j=document.getElementById(joinId), r=document.getElementById(startId);
   if(j && r && (r.dataset.auto==='1' || !r.value)){ r.value=j.value; r.dataset.auto='1'; }
@@ -1555,17 +1630,18 @@ function saveTenant(){
   const refundRaw=document.getElementById('tRefund').value;
   const refundAmount=refundRaw===''?suggestedRefund(advanceAmount):Number(refundRaw);
   const vEl=document.getElementById('tVacate'); const vacateDate=vEl?vEl.value:'';
+  const cycle=(document.getElementById('tCycle')||{}).value||'join';
   if(!name||!roomId||!rent){alert('Please fill name, room and rent');return;}
   const photoEl=document.getElementById('tIdPhoto'); const photo=photoEl&&photoEl.files[0];
   let savedId;
   if(editingId){
     const t=state.tenants.find(x=>x.id===editingId);
-    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount,vacateDate},readProfileFields()); savedId=t.id; }
+    if(t){ Object.assign(t,{name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount,vacateDate,cycle},readProfileFields()); savedId=t.id; }
     editingId=null;
   } else {
     createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount});
     const nt=state.tenants[state.tenants.length-1];
-    Object.assign(nt, readProfileFields(), {vacateDate}); savedId=nt.id;
+    Object.assign(nt, readProfileFields(), {vacateDate,cycle}); savedId=nt.id;
   }
   save(); render();
   if(photo && savedId) saveIdPhoto(savedId, photo);
@@ -1585,8 +1661,8 @@ function roomModalHTML(id){
     <div style="display:flex;gap:6px;margin-top:6px"><input id="rIssue" placeholder="Log a problem in this room"><button class="sm pay" onclick="addComplaint('r','${r.id}')">Add</button></div></details>`; })()}
   ${free>0?`<div class="field" style="margin-top:10px"><label>Name</label><input id="mName"></div>
   <div class="field"><label>Phone</label><input id="mPhone"></div>
-  <div class="field"><label>Join date</label><input type="date" id="mJoin" onchange="syncRentStart('mJoin','mRentStart')"></div>
-  <div class="field"><label>Rent due monthly from</label><input type="date" id="mRentStart" data-auto="1" oninput="this.dataset.auto=''"></div>
+  <div class="field"><label>Join date</label><input type="date" id="mJoin" onchange="applyCycle('m')"></div>
+  ${cycleFields('m', null)}
   <div class="field"><label>Monthly rent (₹)</label><input type="number" id="mRent"></div>
   ${depositFields('m', null)}
   <div class="field"><label>📎 Aadhaar / ID photo (optional)</label><input type="file" accept="image/*" id="mIdPhoto"><p class="msg" style="margin-top:2px">🔒 Encrypted and kept on this phone only.</p></div>
@@ -1615,7 +1691,7 @@ function addTenantToRoom(roomId){
   if(!name||!rent){alert('Please fill name and rent');return;}
   const photoEl=document.getElementById('mIdPhoto'); const photo=photoEl&&photoEl.files[0];
   createTenant({name,phone,joinDate,rentStart,roomId,rent,advanceAmount,advancePaid,refundAmount});
-  const nt=state.tenants[state.tenants.length-1];
+  const nt=state.tenants[state.tenants.length-1]; nt.cycle=(document.getElementById('mCycle')||{}).value||'join';
   save(); render(); renderModal();
   if(photo) saveIdPhoto(nt.id, photo);
 }
